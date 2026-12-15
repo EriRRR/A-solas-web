@@ -1,0 +1,98 @@
+/**
+ * Verification spec for A Solas Firestore Security Rules ("Dirty Dozen" Payloads).
+ * Run with Firebase Emulator Suite when testing rules locally.
+ */
+export const dirtyDozenPayloads = [
+  {
+    name: '1. Spoof userId in /users/{otherUid}',
+    path: '/users/victim-uid',
+    operation: 'create',
+    authUid: 'attacker-uid',
+    payload: { userId: 'victim-uid', activeCoupleId: '', roleInCouple: 'NONE', displayName: 'Attacker' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Scrape /users collection',
+    path: '/users',
+    operation: 'list',
+    authUid: 'attacker-uid',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Shadow field injection on user profile',
+    path: '/users/attacker-uid',
+    operation: 'create',
+    authUid: 'attacker-uid',
+    payload: { userId: 'attacker-uid', activeCoupleId: '', roleInCouple: 'NONE', displayName: 'Test', isAdmin: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Scrape /coupleInvites across owners',
+    path: '/coupleInvites',
+    operation: 'list',
+    authUid: 'attacker-uid',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Reclaim inactive invite',
+    path: '/coupleInvites/CODE123',
+    operation: 'update',
+    authUid: 'attacker-uid',
+    payload: { active: false, claimedByUid: 'attacker-uid' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Exceed max 2 members in couple',
+    path: '/couples/couple-1',
+    operation: 'update',
+    authUid: 'third-user',
+    payload: { memberUids: ['u1', 'u2', 'third-user'] },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. Oversized invalid document ID',
+    path: '/couples/' + 'a'.repeat(300),
+    operation: 'create',
+    authUid: 'attacker-uid',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Non-member reading couple fantasies',
+    path: '/couples/couple-1/fantasies/f1',
+    operation: 'get',
+    authUid: 'outsider-uid',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Cross-couple coupleId forgery in subcollection',
+    path: '/couples/couple-1/wishlistItems/w1',
+    operation: 'create',
+    authUid: 'u1',
+    payload: { coupleId: 'couple-2', userId: 'u1', title: 'Test', category: 'ROMANCE', myConsent: 'ACCEPT', partnerConsent: 'ACCEPT', proposedBy: 'PARTNER_ONE', completed: false, completedCount: 0 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Oversized 10KB title payload',
+    path: '/couples/couple-1/wishlistItems/w2',
+    operation: 'create',
+    authUid: 'u1',
+    payload: { coupleId: 'couple-1', userId: 'u1', title: 'x'.repeat(10000) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Revert redeemed coupon back to AVAILABLE',
+    path: '/couples/couple-1/coupons/c1',
+    operation: 'update',
+    authUid: 'u1',
+    payload: { status: 'AVAILABLE' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Hijack ownerUid in couple update',
+    path: '/couples/couple-1',
+    operation: 'update',
+    authUid: 'u2',
+    payload: { ownerUid: 'u2' },
+    expected: 'PERMISSION_DENIED',
+  },
+];

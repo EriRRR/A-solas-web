@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado del usuario con su espacio de pareja activo y rol.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "activeCoupleId": { "type": "string", "maxLength": 128 },
+        "roleInCouple": { "type": "string", "enum": ["NONE", "PARTNER_ONE", "PARTNER_TWO"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "activeCoupleId", "roleInCouple", "displayName"]
+    },
+    "CoupleInvite": {
+      "title": "CoupleInvite",
+      "description": "Código de invitación único para emparejarse en A Solas.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "partnerOneName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["coupleId", "ownerUid", "partnerOneName", "active"]
+    },
+    "CoupleSpace": {
+      "title": "CoupleSpace",
+      "description": "Espacio compartido privado para dos integrantes.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "partnerOneUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "partnerTwoUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array" },
+        "partnerOneName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "partnerTwoName": { "type": "string", "maxLength": 80 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "partnerOneUid", "memberUids", "partnerOneName", "inviteCode"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Deseo compartido con estado de consentimiento mutuo.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "category": { "type": "string", "enum": ["ROMANCE", "JUEGOS", "LUGARES", "SENSORIAL", "FANTASIAS", "OTRO"] },
+        "myConsent": { "type": "string", "enum": ["ACCEPT", "NEGOTIABLE", "DECLINE"] },
+        "partnerConsent": { "type": "string", "enum": ["ACCEPT", "NEGOTIABLE", "DECLINE"] },
+        "proposedBy": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO", "BOTH"] },
+        "completed": { "type": "boolean" },
+        "completedCount": { "type": "integer" },
+        "photoFileNames": { "type": "array" }
+      },
+      "required": ["coupleId", "userId", "title", "category", "myConsent", "partnerConsent", "proposedBy", "completed", "completedCount"]
+    },
+    "NextTimePost": {
+      "title": "NextTimePost",
+      "description": "Propuesta o plan con votación y reacción de ambos.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "authorRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "planKind": { "type": "string", "enum": ["ROMANTIC_DATE", "UPCOMING_PLAN", "SPECIAL_ACTIVITY", "WISHLIST_PICK"] },
+        "targetWhen": { "type": "string", "maxLength": 120 },
+        "mentionedItemIds": { "type": "array" },
+        "mentionedItemTitles": { "type": "array" },
+        "partnerReaction": { "type": "string", "maxLength": 240 },
+        "partnerOneVote": { "type": "string", "enum": ["PENDING", "YES", "MAYBE", "NO"] },
+        "partnerTwoVote": { "type": "string", "enum": ["PENDING", "YES", "MAYBE", "NO"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "DONE"] }
+      },
+      "required": ["coupleId", "userId", "authorRole", "title", "planKind", "partnerOneVote", "partnerTwoVote", "status"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Registro histórico de encuentro con puntuación y notas.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "linkedItemId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 40 },
+        "rating": { "type": "integer" },
+        "initiatedBy": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO", "BOTH"] },
+        "occurredAtMillis": { "type": "integer" }
+      },
+      "required": ["coupleId", "userId", "title", "category", "rating", "initiatedBy", "occurredAtMillis"]
+    },
+    "Fantasy": {
+      "title": "Fantasy",
+      "description": "Fantasía compartida o en modo secreto hasta coincidir.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "scenario": { "type": "string", "maxLength": 1200 },
+        "mood": { "type": "string", "enum": ["SUAVE", "APASIONADA", "ATREVIDA", "ROL", "LUGAR"] },
+        "partnerOneInterest": { "type": "string", "enum": ["PENDING", "YES", "NO"] },
+        "partnerTwoInterest": { "type": "string", "enum": ["PENDING", "YES", "NO"] },
+        "secretMode": { "type": "boolean" },
+        "matched": { "type": "boolean" },
+        "photoFileNames": { "type": "array" }
+      },
+      "required": ["coupleId", "userId", "title", "mood", "partnerOneInterest", "partnerTwoInterest", "secretMode", "matched"]
+    },
+    "FavoriteFantasy": {
+      "title": "FavoriteFantasy",
+      "description": "Fantasía guardada o descubierta con guía de cómo probarla.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["ALL", "BDSM", "ROMANTICA", "SENSORIAL", "ROL", "TANTRICO", "FETICHES", "ESCAPADAS"] },
+        "intensity": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "howToTry": { "type": "string", "maxLength": 1000 },
+        "visualCue": { "type": "string", "maxLength": 240 },
+        "photoFileNames": { "type": "array" }
+      },
+      "required": ["coupleId", "userId", "title", "category", "description"]
+    },
+    "Agreement": {
+      "title": "Agreement",
+      "description": "Acuerdo, regla, límite o check-in confirmado por ambos.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "kind": { "type": "string", "enum": ["AGREEMENT", "RULE", "BOUNDARY", "CHECKIN"] },
+        "scope": { "type": "string", "enum": ["INTIMACY", "PRIVACY", "COMMUNICATION", "AFTERCARE", "GENERAL"] },
+        "partnerOneConfirmed": { "type": "boolean" },
+        "partnerTwoConfirmed": { "type": "boolean" },
+        "essential": { "type": "boolean" }
+      },
+      "required": ["coupleId", "userId", "title", "kind", "scope", "partnerOneConfirmed", "partnerTwoConfirmed", "essential"]
+    },
+    "PoseStatus": {
+      "title": "PoseStatus",
+      "description": "Estado y notas sobre una pose del catálogo ilustrado.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "poseId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "done": { "type": "boolean" },
+        "doneCount": { "type": "integer" },
+        "preference": { "type": "string", "enum": ["NONE", "LIKED", "DISLIKED"] },
+        "notes": { "type": "string", "maxLength": 600 }
+      },
+      "required": ["coupleId", "userId", "poseId", "done", "doneCount", "preference"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Cupón intercambiable de pareja que agenda un plan al canjearse.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 600 },
+        "categoryLabel": { "type": "string", "maxLength": 60 },
+        "issuedByRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "recipientRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "linkedFavoriteId": { "type": "string", "maxLength": 128 },
+        "linkedFavoriteTitle": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["AVAILABLE", "REDEEMED"] },
+        "redeemedAtMillis": { "type": "integer" },
+        "scheduledPlanId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["coupleId", "userId", "title", "issuedByRole", "recipientRole", "status"]
+    },
+    "DailyQuestion": {
+      "title": "DailyQuestion",
+      "description": "Carta del día con respuestas ocultas hasta que ambos respondan.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 80 },
+        "dayKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "category": { "type": "string", "enum": ["PROFUNDA", "PICANTE", "JUEGO"] },
+        "questionText": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "partnerOneAnswer": { "type": "string", "maxLength": 1200 },
+        "partnerTwoAnswer": { "type": "string", "maxLength": 1200 },
+        "partnerOneAnswered": { "type": "boolean" },
+        "partnerTwoAnswered": { "type": "boolean" },
+        "revealed": { "type": "boolean" }
+      },
+      "required": ["coupleId", "userId", "questionId", "dayKey", "category", "questionText", "partnerOneAnswered", "partnerTwoAnswered", "revealed"]
+    },
+    "FlashMessage": {
+      "title": "FlashMessage",
+      "description": "Mensaje efímero de texto o nota de voz que se autodestruye.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "recipientRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "kind": { "type": "string", "enum": ["TEXT", "VOICE"] },
+        "textBody": { "type": "string", "maxLength": 1200 },
+        "audioBase64": { "type": "string", "maxLength": 650000 },
+        "audioDurationSec": { "type": "integer" },
+        "destructAfterRead": { "type": "boolean" },
+        "ttlHours": { "type": "integer" },
+        "expiresAtMillis": { "type": "integer" },
+        "openedByRecipient": { "type": "boolean" }
+      },
+      "required": ["coupleId", "userId", "senderRole", "recipientRole", "kind", "destructAfterRead", "ttlHours", "expiresAtMillis", "openedByRecipient"]
+    },
+    "PlaylistTrack": {
+      "title": "PlaylistTrack",
+      "description": "Canción ligera sincronizada para la playlist íntima.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "artist": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "addedByRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] }
+      },
+      "required": ["coupleId", "userId", "title", "artist", "addedByRole"]
+    },
+    "IntimateSignal": {
+      "title": "IntimateSignal",
+      "description": "Señal en casa en tiempo real con respuesta rápida.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "recipientRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "signalType": { "type": "string", "enum": ["TOY_AT_HOME", "ALONE_AT_HOME"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 400 },
+        "replyStatus": { "type": "string", "enum": ["PENDING", "BUSY", "CALL_ME"] },
+        "replyMessage": { "type": "string", "maxLength": 240 },
+        "respondedAtMillis": { "type": "integer" },
+        "acknowledgedBySender": { "type": "boolean" }
+      },
+      "required": ["coupleId", "userId", "senderRole", "recipientRole", "signalType", "title", "replyStatus", "acknowledgedBySender"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfil y estado de emparejamiento de cada usuario."
+    },
+    "/coupleInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/CoupleInvite" },
+      "description": "Códigos de invitación activos o reclamados."
+    },
+    "/couples/{coupleId}": {
+      "schema": { "$ref": "#/entities/CoupleSpace" },
+      "description": "Espacio compartido de pareja (máximo 2 integrantes)."
+    },
+    "/couples/{coupleId}/wishlistItems/{itemId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Lista de deseos compartidos y consentimientos."
+    },
+    "/couples/{coupleId}/nextTimePosts/{postId}": {
+      "schema": { "$ref": "#/entities/NextTimePost" },
+      "description": "Planes y propuestas con votos mutuos."
+    },
+    "/couples/{coupleId}/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Historial de encuentros y calendario."
+    },
+    "/couples/{coupleId}/fantasies/{fantasyId}": {
+      "schema": { "$ref": "#/entities/Fantasy" },
+      "description": "Fantasías de la pareja con modo secreto."
+    },
+    "/couples/{coupleId}/favoriteFantasies/{favoriteId}": {
+      "schema": { "$ref": "#/entities/FavoriteFantasy" },
+      "description": "Fantasías favoritas guardadas o descubiertas."
+    },
+    "/couples/{coupleId}/agreements/{agreementId}": {
+      "schema": { "$ref": "#/entities/Agreement" },
+      "description": "Acuerdos, reglas y límites confirmados."
+    },
+    "/couples/{coupleId}/poseStatuses/{poseId}": {
+      "schema": { "$ref": "#/entities/PoseStatus" },
+      "description": "Registro de poses realizadas y preferencias."
+    },
+    "/couples/{coupleId}/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Cupones intercambiables entre la pareja."
+    },
+    "/couples/{coupleId}/dailyQuestions/{questionDocId}": {
+      "schema": { "$ref": "#/entities/DailyQuestion" },
+      "description": "Carta del día sincronizada."
+    },
+    "/couples/{coupleId}/flashMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/FlashMessage" },
+      "description": "Mensajes efímeros de Modo Destello."
+    },
+    "/couples/{coupleId}/playlistTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/PlaylistTrack" },
+      "description": "Canciones de la playlist íntima."
+    },
+    "/couples/{coupleId}/intimateSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/IntimateSignal" },
+      "description": "Señales en casa en tiempo real."
+    }
+  }
+}

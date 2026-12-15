@@ -1,0 +1,517 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidTs(val) {
+      return val == request.time || (val is int && val >= 0);
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalInt(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalStringList(data, key, maxItems, maxItemLen) {
+      return !(key in data) || data[key] == null || (
+        data[key] is list &&
+        data[key].size() <= maxItems &&
+        (data[key].size() == 0 || (data[key][0] is string && data[key][0].size() <= maxItemLen))
+      );
+    }
+
+    function isCoupleMember(coupleId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/couples/$(coupleId)) && (
+          ('memberUids' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
+            get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids is list &&
+            request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) ||
+          ('partnerOneUid' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
+            get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerOneUid == request.auth.uid) ||
+          ('partnerTwoUid' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
+            get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerTwoUid == request.auth.uid) ||
+          ('ownerUid' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
+            get(/databases/$(database)/documents/couples/$(coupleId)).data.ownerUid == request.auth.uid)
+        );
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['userId', 'activeCoupleId', 'roleInCouple', 'displayName']) &&
+        data.keys().hasOnly(['userId', 'activeCoupleId', 'roleInCouple', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId == userId &&
+        (data.activeCoupleId == null || (data.activeCoupleId is string && data.activeCoupleId.size() <= 128)) &&
+        data.roleInCouple in ['NONE', 'PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['coupleId', 'ownerUid', 'partnerOneName', 'active']) &&
+        data.keys().hasOnly(['coupleId', 'ownerUid', 'partnerOneName', 'active', 'claimedByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.coupleId) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.partnerOneName is string && data.partnerOneName.size() >= 1 && data.partnerOneName.size() <= 80 &&
+        data.active is bool &&
+        isOptionalString(data, 'claimedByUid', 128) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidCouple(data) {
+      return data.keys().hasAll(['ownerUid', 'partnerOneUid', 'memberUids', 'partnerOneName', 'inviteCode']) &&
+        data.keys().hasOnly(['ownerUid', 'partnerOneUid', 'partnerTwoUid', 'memberUids', 'partnerOneName', 'partnerTwoName', 'inviteCode', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.partnerOneUid is string && data.partnerOneUid.size() >= 1 && data.partnerOneUid.size() <= 128 &&
+        isOptionalString(data, 'partnerTwoUid', 128) &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+        data.memberUids[0] is string &&
+        data.partnerOneName is string && data.partnerOneName.size() >= 1 && data.partnerOneName.size() <= 80 &&
+        isOptionalString(data, 'partnerTwoName', 80) &&
+        data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 32 &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidWishlistItem(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'category', 'myConsent', 'partnerConsent', 'proposedBy', 'completed', 'completedCount']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'notes', 'category', 'myConsent', 'partnerConsent', 'proposedBy', 'completed', 'completedCount', 'photoFileNames', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'notes', 800) &&
+        data.category in ['ROMANCE', 'JUEGOS', 'LUGARES', 'SENSORIAL', 'FANTASIAS', 'OTRO'] &&
+        data.myConsent in ['ACCEPT', 'NEGOTIABLE', 'DECLINE'] &&
+        data.partnerConsent in ['ACCEPT', 'NEGOTIABLE', 'DECLINE'] &&
+        data.proposedBy in ['PARTNER_ONE', 'PARTNER_TWO', 'BOTH'] &&
+        data.completed is bool &&
+        data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 10000 &&
+        isOptionalStringList(data, 'photoFileNames', 10, 120) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidNextTimePost(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'authorRole', 'title', 'planKind', 'partnerOneVote', 'partnerTwoVote', 'status']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'authorRole', 'title', 'message', 'planKind', 'targetWhen', 'mentionedItemIds', 'mentionedItemTitles', 'partnerReaction', 'partnerOneVote', 'partnerTwoVote', 'status', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.authorRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'message', 1000) &&
+        data.planKind in ['ROMANTIC_DATE', 'UPCOMING_PLAN', 'SPECIAL_ACTIVITY', 'WISHLIST_PICK'] &&
+        isOptionalString(data, 'targetWhen', 120) &&
+        isOptionalStringList(data, 'mentionedItemIds', 15, 128) &&
+        isOptionalStringList(data, 'mentionedItemTitles', 15, 140) &&
+        isOptionalString(data, 'partnerReaction', 240) &&
+        data.partnerOneVote in ['PENDING', 'YES', 'MAYBE', 'NO'] &&
+        data.partnerTwoVote in ['PENDING', 'YES', 'MAYBE', 'NO'] &&
+        data.status in ['ACTIVE', 'DONE'] &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidActivityLog(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'category', 'rating', 'initiatedBy', 'occurredAtMillis']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'notes', 'linkedItemId', 'category', 'rating', 'initiatedBy', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'notes', 1000) &&
+        isOptionalString(data, 'linkedItemId', 128) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.initiatedBy in ['PARTNER_ONE', 'PARTNER_TWO', 'BOTH'] &&
+        data.occurredAtMillis is int && data.occurredAtMillis > 0 &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidFantasy(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'mood', 'partnerOneInterest', 'partnerTwoInterest', 'secretMode', 'matched']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'scenario', 'mood', 'partnerOneInterest', 'partnerTwoInterest', 'secretMode', 'matched', 'photoFileNames', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'scenario', 1200) &&
+        data.mood in ['SUAVE', 'APASIONADA', 'ATREVIDA', 'ROL', 'LUGAR'] &&
+        data.partnerOneInterest in ['PENDING', 'YES', 'NO'] &&
+        data.partnerTwoInterest in ['PENDING', 'YES', 'NO'] &&
+        data.secretMode is bool &&
+        data.matched is bool &&
+        isOptionalStringList(data, 'photoFileNames', 10, 120) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidFavoriteFantasy(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'category', 'description']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'category', 'intensity', 'description', 'howToTry', 'visualCue', 'photoFileNames', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.category in ['ALL', 'BDSM', 'ROMANTICA', 'SENSORIAL', 'ROL', 'TANTRICO', 'FETICHES', 'ESCAPADAS'] &&
+        isOptionalString(data, 'intensity', 40) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        isOptionalString(data, 'howToTry', 1000) &&
+        isOptionalString(data, 'visualCue', 240) &&
+        isOptionalStringList(data, 'photoFileNames', 10, 120) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidAgreement(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'kind', 'scope', 'partnerOneConfirmed', 'partnerTwoConfirmed', 'essential']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'details', 'kind', 'scope', 'partnerOneConfirmed', 'partnerTwoConfirmed', 'essential', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'details', 1000) &&
+        data.kind in ['AGREEMENT', 'RULE', 'BOUNDARY', 'CHECKIN'] &&
+        data.scope in ['INTIMACY', 'PRIVACY', 'COMMUNICATION', 'AFTERCARE', 'GENERAL'] &&
+        data.partnerOneConfirmed is bool &&
+        data.partnerTwoConfirmed is bool &&
+        data.essential is bool &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidPoseStatus(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'poseId', 'done', 'doneCount', 'preference']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'poseId', 'done', 'doneCount', 'preference', 'notes', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.poseId is string && data.poseId.size() >= 1 && data.poseId.size() <= 80 &&
+        data.done is bool &&
+        data.doneCount is int && data.doneCount >= 0 && data.doneCount <= 10000 &&
+        data.preference in ['NONE', 'LIKED', 'DISLIKED'] &&
+        isOptionalString(data, 'notes', 600) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidCoupon(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'issuedByRole', 'recipientRole', 'status']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'description', 'categoryLabel', 'issuedByRole', 'recipientRole', 'linkedFavoriteId', 'linkedFavoriteTitle', 'status', 'redeemedAtMillis', 'scheduledPlanId', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'description', 600) &&
+        isOptionalString(data, 'categoryLabel', 60) &&
+        data.issuedByRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.recipientRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        isOptionalString(data, 'linkedFavoriteId', 128) &&
+        isOptionalString(data, 'linkedFavoriteTitle', 140) &&
+        data.status in ['AVAILABLE', 'REDEEMED'] &&
+        isOptionalInt(data, 'redeemedAtMillis', 0, 9999999999999) &&
+        isOptionalString(data, 'scheduledPlanId', 128) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidDailyQuestion(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'questionId', 'dayKey', 'category', 'questionText', 'partnerOneAnswered', 'partnerTwoAnswered', 'revealed']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'questionId', 'dayKey', 'category', 'questionText', 'partnerOneAnswer', 'partnerTwoAnswer', 'partnerOneAnswered', 'partnerTwoAnswered', 'revealed', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.questionId is string && data.questionId.size() >= 1 && data.questionId.size() <= 80 &&
+        data.dayKey is string && data.dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.category in ['PROFUNDA', 'PICANTE', 'JUEGO'] &&
+        data.questionText is string && data.questionText.size() >= 1 && data.questionText.size() <= 400 &&
+        isOptionalString(data, 'partnerOneAnswer', 1200) &&
+        isOptionalString(data, 'partnerTwoAnswer', 1200) &&
+        data.partnerOneAnswered is bool &&
+        data.partnerTwoAnswered is bool &&
+        data.revealed is bool &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidFlashMessage(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'senderRole', 'recipientRole', 'kind', 'destructAfterRead', 'ttlHours', 'expiresAtMillis', 'openedByRecipient']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'senderRole', 'recipientRole', 'kind', 'textBody', 'audioBase64', 'audioDurationSec', 'destructAfterRead', 'ttlHours', 'expiresAtMillis', 'openedByRecipient', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.senderRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.recipientRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.kind in ['TEXT', 'VOICE'] &&
+        isOptionalString(data, 'textBody', 1200) &&
+        isOptionalString(data, 'audioBase64', 650000) &&
+        isOptionalInt(data, 'audioDurationSec', 0, 180) &&
+        data.destructAfterRead is bool &&
+        data.ttlHours is int && data.ttlHours >= 1 && data.ttlHours <= 168 &&
+        data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+        data.openedByRecipient is bool &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidPlaylistTrack(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'title', 'artist', 'addedByRole']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'artist', 'addedByRole', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 120 &&
+        data.addedByRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidIntimateSignal(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'senderRole', 'recipientRole', 'signalType', 'title', 'replyStatus', 'acknowledgedBySender']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'senderRole', 'recipientRole', 'signalType', 'title', 'message', 'replyStatus', 'replyMessage', 'respondedAtMillis', 'acknowledgedBySender', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.senderRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.recipientRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.signalType in ['TOY_AT_HOME', 'ALONE_AT_HOME'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        isOptionalString(data, 'message', 400) &&
+        data.replyStatus in ['PENDING', 'BUSY', 'CALL_ME'] &&
+        isOptionalString(data, 'replyMessage', 240) &&
+        isOptionalInt(data, 'respondedAtMillis', 0, 9999999999999) &&
+        data.acknowledgedBySender is bool &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    // Users
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId);
+      allow update: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'roleInCouple', 'displayName', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Couple Invites
+    match /coupleInvites/{inviteCode} {
+      allow get: if isValidId(inviteCode) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(inviteCode) && isSignedIn() && isValidInvite(incoming()) &&
+        incoming().ownerUid == request.auth.uid && incoming().active == true;
+      allow update: if isValidId(inviteCode) && isSignedIn() && isValidInvite(incoming()) && (
+        (existing().ownerUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'partnerOneName', 'updatedAt'])) ||
+        (existing().active == true &&
+          incoming().active == false &&
+          incoming().claimedByUid == request.auth.uid &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'claimedByUid', 'updatedAt']))
+      );
+      allow delete: if isValidId(inviteCode) && isSignedIn() && existing().ownerUid == request.auth.uid;
+    }
+
+    // Couples
+    match /couples/{coupleId} {
+      allow get: if isValidId(coupleId) && isSignedIn() && (
+        ('memberUids' in resource.data && request.auth.uid in resource.data.memberUids) ||
+        ('partnerOneUid' in resource.data && resource.data.partnerOneUid == request.auth.uid) ||
+        ('partnerTwoUid' in resource.data && resource.data.partnerTwoUid == request.auth.uid) ||
+        ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
+        ('memberUids' in resource.data && resource.data.memberUids.size() < 2 && 'inviteCode' in resource.data && exists(/databases/$(database)/documents/coupleInvites/$(resource.data.inviteCode)))
+      );
+      allow list: if isSignedIn() && (
+        ('memberUids' in resource.data && request.auth.uid in resource.data.memberUids) ||
+        ('partnerOneUid' in resource.data && resource.data.partnerOneUid == request.auth.uid) ||
+        ('partnerTwoUid' in resource.data && resource.data.partnerTwoUid == request.auth.uid) ||
+        ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
+      );
+      allow create: if isValidId(coupleId) && isSignedIn() && isValidCouple(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().partnerOneUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().memberUids.size() == 1;
+      allow update: if isValidId(coupleId) && isSignedIn() && isValidCouple(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().partnerOneUid == existing().partnerOneUid && (
+        (request.auth.uid in existing().memberUids &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['partnerOneName', 'partnerTwoName', 'inviteCode', 'partnerTwoUid', 'memberUids', 'updatedAt'])) ||
+        (existing().memberUids.size() == 1 &&
+          !(request.auth.uid in existing().memberUids) &&
+          incoming().partnerTwoUid == request.auth.uid &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().memberUids.size() == 2 &&
+          existing().partnerOneUid in incoming().memberUids &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['partnerTwoUid', 'memberUids', 'partnerTwoName', 'updatedAt']))
+      );
+      allow delete: if isValidId(coupleId) && isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      // Subcollections under /couples/{coupleId}/
+      match /wishlistItems/{itemId} {
+        allow get: if isValidId(coupleId) && isValidId(itemId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(itemId) && isCoupleMember(coupleId) &&
+          isValidWishlistItem(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(itemId) && isCoupleMember(coupleId) &&
+          isValidWishlistItem(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'myConsent', 'partnerConsent', 'proposedBy', 'completed', 'completedCount', 'photoFileNames', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(itemId) && isCoupleMember(coupleId);
+      }
+
+      match /nextTimePosts/{postId} {
+        allow get: if isValidId(coupleId) && isValidId(postId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(postId) && isCoupleMember(coupleId) &&
+          isValidNextTimePost(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(postId) && isCoupleMember(coupleId) &&
+          isValidNextTimePost(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'planKind', 'targetWhen', 'mentionedItemIds', 'mentionedItemTitles', 'partnerReaction', 'partnerOneVote', 'partnerTwoVote', 'status', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(postId) && isCoupleMember(coupleId);
+      }
+
+      match /activityLogs/{logId} {
+        allow get: if isValidId(coupleId) && isValidId(logId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(logId) && isCoupleMember(coupleId) &&
+          isValidActivityLog(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(logId) && isCoupleMember(coupleId) &&
+          isValidActivityLog(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'linkedItemId', 'category', 'rating', 'initiatedBy', 'occurredAtMillis', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(logId) && isCoupleMember(coupleId);
+      }
+
+      match /fantasies/{fantasyId} {
+        allow get: if isValidId(coupleId) && isValidId(fantasyId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(fantasyId) && isCoupleMember(coupleId) &&
+          isValidFantasy(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(fantasyId) && isCoupleMember(coupleId) &&
+          isValidFantasy(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'scenario', 'mood', 'partnerOneInterest', 'partnerTwoInterest', 'secretMode', 'matched', 'photoFileNames', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(fantasyId) && isCoupleMember(coupleId);
+      }
+
+      match /favoriteFantasies/{favoriteId} {
+        allow get: if isValidId(coupleId) && isValidId(favoriteId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(favoriteId) && isCoupleMember(coupleId) &&
+          isValidFavoriteFantasy(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(favoriteId) && isCoupleMember(coupleId) &&
+          isValidFavoriteFantasy(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'intensity', 'description', 'howToTry', 'visualCue', 'photoFileNames', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(favoriteId) && isCoupleMember(coupleId);
+      }
+
+      match /agreements/{agreementId} {
+        allow get: if isValidId(coupleId) && isValidId(agreementId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(agreementId) && isCoupleMember(coupleId) &&
+          isValidAgreement(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(agreementId) && isCoupleMember(coupleId) &&
+          isValidAgreement(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'details', 'kind', 'scope', 'partnerOneConfirmed', 'partnerTwoConfirmed', 'essential', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(agreementId) && isCoupleMember(coupleId);
+      }
+
+      match /poseStatuses/{poseId} {
+        allow get: if isValidId(coupleId) && isValidId(poseId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(poseId) && isCoupleMember(coupleId) &&
+          isValidPoseStatus(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(poseId) && isCoupleMember(coupleId) &&
+          isValidPoseStatus(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['done', 'doneCount', 'preference', 'notes', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(poseId) && isCoupleMember(coupleId);
+      }
+
+      match /coupons/{couponId} {
+        allow get: if isValidId(coupleId) && isValidId(couponId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(couponId) && isCoupleMember(coupleId) &&
+          isValidCoupon(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(couponId) && isCoupleMember(coupleId) &&
+          isValidCoupon(incoming(), coupleId) &&
+          existing().status != 'REDEEMED' &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedAtMillis', 'scheduledPlanId', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(couponId) && isCoupleMember(coupleId);
+      }
+
+      match /dailyQuestions/{questionDocId} {
+        allow get: if isValidId(coupleId) && isValidId(questionDocId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(questionDocId) && isCoupleMember(coupleId) &&
+          isValidDailyQuestion(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(questionDocId) && isCoupleMember(coupleId) &&
+          isValidDailyQuestion(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['partnerOneAnswer', 'partnerTwoAnswer', 'partnerOneAnswered', 'partnerTwoAnswered', 'revealed', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(questionDocId) && isCoupleMember(coupleId);
+      }
+
+      match /flashMessages/{messageId} {
+        allow get: if isValidId(coupleId) && isValidId(messageId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(messageId) && isCoupleMember(coupleId) &&
+          isValidFlashMessage(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(messageId) && isCoupleMember(coupleId) &&
+          isValidFlashMessage(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['openedByRecipient', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(messageId) && isCoupleMember(coupleId);
+      }
+
+      match /playlistTracks/{trackId} {
+        allow get: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId) &&
+          isValidPlaylistTrack(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId) &&
+          isValidPlaylistTrack(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artist', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId);
+      }
+
+      match /intimateSignals/{signalId} {
+        allow get: if isValidId(coupleId) && isValidId(signalId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(signalId) && isCoupleMember(coupleId) &&
+          isValidIntimateSignal(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(signalId) && isCoupleMember(coupleId) &&
+          isValidIntimateSignal(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'replyMessage', 'respondedAtMillis', 'acknowledgedBySender', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(signalId) && isCoupleMember(coupleId);
+      }
+    }
+  }
+}
