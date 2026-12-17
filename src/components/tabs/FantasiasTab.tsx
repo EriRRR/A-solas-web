@@ -34,6 +34,8 @@ import type {
   PoseStatus,
 } from '../../types/asolas';
 import { PoseIllustration } from '../PoseIllustration';
+import type { CompressedPhotoResult } from '../../lib/imageCompression';
+import { LazyPhotoStrip, PhotoAttachmentInput } from '../PhotoAttachments';
 
 export type FantasySubTab = 'vuestras' | 'poses' | 'favoritas' | 'descubrir';
 
@@ -86,6 +88,7 @@ export const FantasiasTab: React.FC<Props> = ({
   const [fScenario, setFScenario] = useState('');
   const [fMood, setFMood] = useState<FantasyMood>('APASIONADA');
   const [fSecret, setFSecret] = useState(true);
+  const [fPhotos, setFPhotos] = useState<CompressedPhotoResult[]>([]);
   const [savingFantasy, setSavingFantasy] = useState(false);
 
   // Poses state
@@ -135,10 +138,11 @@ export const FantasiasTab: React.FC<Props> = ({
         partnerTwoInterest: myRole === 'PARTNER_TWO' ? 'YES' : 'PENDING',
         secretMode: fSecret,
         matched: false,
-        photoFileNames: [],
+        photoFileNames: fPhotos.map((p) => p.fileName),
       });
       setFTitle('');
       setFScenario('');
+      setFPhotos([]);
       setShowAddFantasy(false);
     } finally {
       setSavingFantasy(false);
@@ -339,7 +343,10 @@ export const FantasiasTab: React.FC<Props> = ({
                         </span>
                       </div>
                     ) : (
-                      f.scenario && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{f.scenario}</p>
+                      <>
+                        {f.scenario && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{f.scenario}</p>}
+                        <LazyPhotoStrip fileNames={f.photoFileNames} />
+                      </>
                     )}
 
                     <div className="pt-2 border-t border-[var(--as-border)]/70 flex items-center justify-between gap-2">
@@ -597,6 +604,7 @@ export const FantasiasTab: React.FC<Props> = ({
                     {fav.visualCue && (
                       <p className="text-[11px] text-[var(--as-subtle)]">Ambiente: {fav.visualCue}</p>
                     )}
+                    <LazyPhotoStrip fileNames={fav.photoFileNames} />
                   </div>
 
                   <button
@@ -801,6 +809,8 @@ export const FantasiasTab: React.FC<Props> = ({
                 className="w-5 h-5 accent-[var(--as-crimson)]"
               />
             </label>
+
+            <PhotoAttachmentInput photos={fPhotos} onChange={setFPhotos} maxPhotos={4} />
 
             <button
               type="submit"

@@ -163,7 +163,7 @@ export const ConfigTab: React.FC<Props> = ({
         <div className="flex flex-col sm:flex-row items-center gap-5">
           {qrDataUrl && (
             <div className="p-2.5 rounded-2xl bg-[#F7EDEF] shrink-0">
-              <img src={qrDataUrl} alt="Código QR de invitación" className="w-36 h-36 rounded-lg" />
+              <img src={qrDataUrl} alt="Código QR de invitación" loading="lazy" decoding="async" className="w-36 h-36 rounded-lg" />
             </div>
           )}
 

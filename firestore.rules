@@ -46,19 +46,19 @@ service cloud.firestore {
       );
     }
 
+    function isMemberData(c) {
+      return c != null && (
+        ('memberUids' in c && c.memberUids is list && request.auth.uid in c.memberUids) ||
+        ('partnerOneUid' in c && c.partnerOneUid == request.auth.uid) ||
+        ('partnerTwoUid' in c && c.partnerTwoUid == request.auth.uid) ||
+        ('ownerUid' in c && c.ownerUid == request.auth.uid)
+      );
+    }
+
     function isCoupleMember(coupleId) {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/couples/$(coupleId)) && (
-          ('memberUids' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
-            get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids is list &&
-            request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) ||
-          ('partnerOneUid' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
-            get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerOneUid == request.auth.uid) ||
-          ('partnerTwoUid' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
-            get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerTwoUid == request.auth.uid) ||
-          ('ownerUid' in get(/databases/$(database)/documents/couples/$(coupleId)).data &&
-            get(/databases/$(database)/documents/couples/$(coupleId)).data.ownerUid == request.auth.uid)
-        );
+        exists(/databases/$(database)/documents/couples/$(coupleId)) &&
+        isMemberData(get(/databases/$(database)/documents/couples/$(coupleId)).data);
     }
 
     function isValidUser(data, userId) {

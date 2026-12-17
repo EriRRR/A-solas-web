@@ -34,7 +34,7 @@ export const AuthScreen: React.FC = () => {
 
       <div className="w-full max-w-md relative z-10 flex flex-col items-center text-center space-y-8">
         <div className="w-20 h-20 rounded-3xl border border-[var(--as-border)] bg-[var(--as-card)] flex items-center justify-center shadow-2xl">
-          <img src="/icon.svg" alt="Emblema A Solas" className="w-14 h-14 rounded-2xl" />
+          <img src="/icon.svg" alt="Emblema A Solas" decoding="async" className="w-14 h-14 rounded-2xl" />
         </div>
 
         <div className="space-y-3 max-w-sm">

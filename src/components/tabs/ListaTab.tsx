@@ -26,6 +26,8 @@ import {
   deleteSubcollectionDoc,
   updateWishlistItem,
 } from '../../services/coupleService';
+import type { CompressedPhotoResult } from '../../lib/imageCompression';
+import { LazyPhotoStrip, PhotoAttachmentInput } from '../PhotoAttachments';
 
 interface Props {
   coupleId: string;
@@ -89,6 +91,7 @@ export const ListaTab: React.FC<Props> = ({
   const [newNotes, setNewNotes] = useState('');
   const [newCategory, setNewCategory] = useState<WishlistCategory>('ROMANCE');
   const [newMyConsent, setNewMyConsent] = useState<ConsentState>('ACCEPT');
+  const [newPhotos, setNewPhotos] = useState<CompressedPhotoResult[]>([]);
   const [saving, setSaving] = useState(false);
 
   const getConsentsForViewer = (item: WishlistItem) => {
@@ -132,10 +135,11 @@ export const ListaTab: React.FC<Props> = ({
         proposedBy: myRole as InitiatorRole,
         completed: false,
         completedCount: 0,
-        photoFileNames: [],
+        photoFileNames: newPhotos.map((p) => p.fileName),
       });
       setNewTitle('');
       setNewNotes('');
+      setNewPhotos([]);
       setShowAdd(false);
     } finally {
       setSaving(false);
@@ -366,6 +370,7 @@ export const ListaTab: React.FC<Props> = ({
                   </div>
 
                   {item.notes && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{item.notes}</p>}
+                  <LazyPhotoStrip fileNames={item.photoFileNames} />
                 </div>
 
                 <div className="pt-2 border-t border-[var(--as-border)]/70 space-y-2.5">
@@ -479,6 +484,8 @@ export const ListaTab: React.FC<Props> = ({
                 className="w-full rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] p-3 text-sm text-[var(--as-text)] focus:outline-none focus:border-[var(--as-gold)]"
               />
             </div>
+
+            <PhotoAttachmentInput photos={newPhotos} onChange={setNewPhotos} maxPhotos={4} />
 
             <button
               type="submit"

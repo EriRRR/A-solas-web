@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   CalendarHeart,
   EyeOff,
@@ -11,20 +12,9 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
-import { PairingScreen } from './components/PairingScreen';
-import { PanicScreen } from './components/PanicScreen';
-import { PinLockScreen } from './components/PinLockScreen';
 import { SignalBanner } from './components/SignalBanner';
-import { DailyQuestionModal } from './components/modals/DailyQuestionModal';
-import { FlashMessagesModal } from './components/modals/FlashMessagesModal';
-import { PlaylistModal } from './components/modals/PlaylistModal';
-import { RouletteModal } from './components/modals/RouletteModal';
-import { SignalsModal } from './components/modals/SignalsModal';
-import { ConfigTab } from './components/tabs/ConfigTab';
-import { FantasiasTab, type FantasySubTab } from './components/tabs/FantasiasTab';
-import { HistorialTab } from './components/tabs/HistorialTab';
-import { ListaTab } from './components/tabs/ListaTab';
-import { PlanesTab, type PlanesSubTab } from './components/tabs/PlanesTab';
+import type { FantasySubTab } from './components/tabs/FantasiasTab';
+import type { PlanesSubTab } from './components/tabs/PlanesTab';
 import { getTodayKey } from './data/dailyQuestionsDeck';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { auth, db, resolveRedirectSignIn } from './lib/firebase';
@@ -51,12 +41,73 @@ import type {
   WishlistItem,
 } from './types/asolas';
 
+const PairingScreen = lazy(() =>
+  import('./components/PairingScreen').then((m) => ({ default: m.PairingScreen }))
+);
+const PanicScreen = lazy(() =>
+  import('./components/PanicScreen').then((m) => ({ default: m.PanicScreen }))
+);
+const PinLockScreen = lazy(() =>
+  import('./components/PinLockScreen').then((m) => ({ default: m.PinLockScreen }))
+);
+
+const ListaTab = lazy(() =>
+  import('./components/tabs/ListaTab').then((m) => ({ default: m.ListaTab }))
+);
+const FantasiasTab = lazy(() =>
+  import('./components/tabs/FantasiasTab').then((m) => ({ default: m.FantasiasTab }))
+);
+const PlanesTab = lazy(() =>
+  import('./components/tabs/PlanesTab').then((m) => ({ default: m.PlanesTab }))
+);
+const HistorialTab = lazy(() =>
+  import('./components/tabs/HistorialTab').then((m) => ({ default: m.HistorialTab }))
+);
+const ConfigTab = lazy(() =>
+  import('./components/tabs/ConfigTab').then((m) => ({ default: m.ConfigTab }))
+);
+
+const SignalsModal = lazy(() =>
+  import('./components/modals/SignalsModal').then((m) => ({ default: m.SignalsModal }))
+);
+const DailyQuestionModal = lazy(() =>
+  import('./components/modals/DailyQuestionModal').then((m) => ({ default: m.DailyQuestionModal }))
+);
+const FlashMessagesModal = lazy(() =>
+  import('./components/modals/FlashMessagesModal').then((m) => ({ default: m.FlashMessagesModal }))
+);
+const PlaylistModal = lazy(() =>
+  import('./components/modals/PlaylistModal').then((m) => ({ default: m.PlaylistModal }))
+);
+const RouletteModal = lazy(() =>
+  import('./components/modals/RouletteModal').then((m) => ({ default: m.RouletteModal }))
+);
+
 const THEME_KEY = 'asolas_theme';
 const PIN_KEY = 'asolas_pin';
 const PANIC_MODE_KEY = 'asolas_panic_mode';
+const TAB_ORDER: MainTab[] = ['lista', 'fantasias', 'planes', 'historial', 'config'];
+
+const TabSkeleton: React.FC = () => (
+  <div className="space-y-4 animate-pulse" aria-hidden="true">
+    <div className="h-24 rounded-2xl bg-[var(--as-card)] border border-[var(--as-border)]" />
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+      <div className="h-36 rounded-2xl bg-[var(--as-card)] border border-[var(--as-border)]" />
+      <div className="h-36 rounded-2xl bg-[var(--as-card)] border border-[var(--as-border)]" />
+    </div>
+  </div>
+);
+
+const FullscreenFallback: React.FC = () => (
+  <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-[var(--as-bg)] text-[var(--as-text)] gap-3">
+    <img src="/icon.svg" alt="A Solas" decoding="async" className="w-12 h-12 rounded-2xl" />
+    <p className="font-display text-2xl">A Solas</p>
+  </div>
+);
 
 export default function App() {
   const isOnline = useOnlineStatus();
+  const prefersReducedMotion = useReducedMotion();
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -77,8 +128,20 @@ export default function App() {
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
   const [intimateSignals, setIntimateSignals] = useState<IntimateSignal[]>([]);
 
-  // UI & privacy states
+  // UI, tab transition & lazy subscription states
   const [activeTab, setActiveTab] = useState<MainTab>('lista');
+  const [tabDirection, setTabDirection] = useState<number>(1);
+  const prevTabIndexRef = useRef<number>(0);
+
+  const [visitedTabs, setVisitedTabs] = useState<Record<MainTab, boolean>>({
+    lista: true,
+    fantasias: false,
+    planes: false,
+    historial: false,
+    config: false,
+  });
+  const [openedPlaylist, setOpenedPlaylist] = useState(false);
+
   const [fantasySubTab, setFantasySubTab] = useState<FantasySubTab>('vuestras');
   const [planesSubTab, setPlanesSubTab] = useState<PlanesSubTab>('propuestas');
 
@@ -101,6 +164,15 @@ export default function App() {
     return saved === 'notes' ? 'notes' : 'calculator';
   });
   const [isPanicActive, setIsPanicActive] = useState(false);
+
+  const navigateTab = useCallback((nextTab: MainTab) => {
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    const prevIdx = prevTabIndexRef.current;
+    setTabDirection(nextIdx >= prevIdx ? 1 : -1);
+    prevTabIndexRef.current = nextIdx;
+    setActiveTab(nextTab);
+    setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+  }, []);
 
   // Sync theme to DOM & iOS status bar color
   useEffect(() => {
@@ -170,7 +242,7 @@ export default function App() {
     return unsub;
   }, [authReady, uid]);
 
-  // Couple & subcollections live listeners
+  // Couple document live listener (must resolve and confirm membership before binding subcollections)
   const activeCoupleId = profile?.activeCoupleId || '';
   useEffect(() => {
     if (!authReady || !uid || !activeCoupleId) {
@@ -178,22 +250,47 @@ export default function App() {
       return;
     }
 
-    const unsubs: Array<() => void> = [];
-
     const couplePath = `couples/${activeCoupleId}`;
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'couples', activeCoupleId),
-        (snap) => {
-          if (snap.exists()) {
-            setCouple({ id: snap.id, ...(snap.data() as Omit<CoupleSpace, 'id'>) });
-          } else {
-            setCouple(null);
-          }
-        },
-        (err) => handleFirestoreError(err, OperationType.GET, couplePath)
-      )
+    const unsub = onSnapshot(
+      doc(db, 'couples', activeCoupleId),
+      (snap) => {
+        if (snap.exists()) {
+          setCouple({ id: snap.id, ...(snap.data() as Omit<CoupleSpace, 'id'>) });
+        } else {
+          setCouple(null);
+        }
+      },
+      (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setCouple(null);
+          console.warn('No active couple membership for:', couplePath);
+          return;
+        }
+        handleFirestoreError(err, OperationType.GET, couplePath);
+      }
     );
+
+    return unsub;
+  }, [authReady, uid, activeCoupleId]);
+
+  const isCoupleMemberClient = useMemo(() => {
+    if (!couple || !uid || !activeCoupleId || couple.id !== activeCoupleId) return false;
+    const members = Array.isArray(couple.memberUids) ? couple.memberUids : [];
+    return (
+      members.includes(uid) ||
+      couple.partnerOneUid === uid ||
+      couple.partnerTwoUid === uid ||
+      couple.ownerUid === uid
+    );
+  }, [couple, uid, activeCoupleId]);
+
+  // Verified + Lazy-loaded subcollection listeners (data stays cached locally via Firestore persistentLocalCache)
+  useEffect(() => {
+    if (!authReady || !uid || !activeCoupleId || !isCoupleMemberClient) {
+      return;
+    }
+
+    const unsubs: Array<() => void> = [];
 
     const bindSub = <T extends { id: string }>(
       subName: string,
@@ -213,23 +310,46 @@ export default function App() {
       );
     };
 
+    // Core listeners always active for home & header badges
     bindSub<WishlistItem>('wishlistItems', setWishlistItems);
-    bindSub<NextTimePost>('nextTimePosts', setNextTimePosts);
-    bindSub<ActivityLog>('activityLogs', setActivityLogs);
-    bindSub<Fantasy>('fantasies', setFantasies);
-    bindSub<FavoriteFantasy>('favoriteFantasies', setFavoriteFantasies);
-    bindSub<Agreement>('agreements', setAgreements);
-    bindSub<PoseStatus>('poseStatuses', setPoseStatuses);
-    bindSub<Coupon>('coupons', setCoupons);
     bindSub<DailyQuestion>('dailyQuestions', setDailyQuestions, 30);
     bindSub<FlashMessage>('flashMessages', setFlashMessages, 50);
-    bindSub<PlaylistTrack>('playlistTracks', setPlaylistTracks);
     bindSub<IntimateSignal>('intimateSignals', setIntimateSignals, 25);
+
+    // Tab-deferred listeners (attached once user opens the section)
+    if (visitedTabs.fantasias) {
+      bindSub<Fantasy>('fantasies', setFantasies);
+      bindSub<FavoriteFantasy>('favoriteFantasies', setFavoriteFantasies);
+      bindSub<PoseStatus>('poseStatuses', setPoseStatuses);
+    }
+    if (visitedTabs.planes) {
+      bindSub<NextTimePost>('nextTimePosts', setNextTimePosts);
+      bindSub<Coupon>('coupons', setCoupons);
+    }
+    if (visitedTabs.historial) {
+      bindSub<ActivityLog>('activityLogs', setActivityLogs);
+    }
+    if (visitedTabs.config) {
+      bindSub<Agreement>('agreements', setAgreements);
+    }
+    if (openedPlaylist) {
+      bindSub<PlaylistTrack>('playlistTracks', setPlaylistTracks);
+    }
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, uid, activeCoupleId]);
+  }, [
+    authReady,
+    uid,
+    activeCoupleId,
+    isCoupleMemberClient,
+    visitedTabs.fantasias,
+    visitedTabs.planes,
+    visitedTabs.historial,
+    visitedTabs.config,
+    openedPlaylist,
+  ]);
 
   const myRole: ActiveRole = useMemo(() => {
     if (!couple || !uid) return 'PARTNER_ONE';
@@ -273,22 +393,25 @@ export default function App() {
 
   // Panic screen overrides everything immediately
   if (isPanicActive) {
-    return <PanicScreen mode={panicMode} onExit={() => setIsPanicActive(false)} />;
+    return (
+      <Suspense fallback={<FullscreenFallback />}>
+        <PanicScreen mode={panicMode} onExit={() => setIsPanicActive(false)} />
+      </Suspense>
+    );
   }
 
   // PIN lock gate
   if (pinCode && !unlocked) {
-    return <PinLockScreen expectedPin={pinCode} onUnlock={() => setUnlocked(true)} />;
+    return (
+      <Suspense fallback={<FullscreenFallback />}>
+        <PinLockScreen expectedPin={pinCode} onUnlock={() => setUnlocked(true)} />
+      </Suspense>
+    );
   }
 
   // Loading gate
   if (!authReady) {
-    return (
-      <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-[var(--as-bg)] text-[var(--as-text)] gap-3">
-        <img src="/icon.svg" alt="A Solas" className="w-12 h-12 rounded-2xl" />
-        <p className="font-display text-2xl">A Solas</p>
-      </div>
-    );
+    return <FullscreenFallback />;
   }
 
   // Auth gate
@@ -299,11 +422,13 @@ export default function App() {
   // Pairing gate
   if (!activeCoupleId || !couple) {
     return (
-      <PairingScreen
-        uid={user.uid}
-        defaultName={profile?.displayName || user.displayName || ''}
-        onPaired={() => {}}
-      />
+      <Suspense fallback={<FullscreenFallback />}>
+        <PairingScreen
+          uid={user.uid}
+          defaultName={profile?.displayName || user.displayName || ''}
+          onPaired={() => {}}
+        />
+      </Suspense>
     );
   }
 
@@ -315,8 +440,10 @@ export default function App() {
     { id: 'config', label: 'Ajustes', icon: Settings },
   ];
 
+  const slideOffset = prefersReducedMotion ? 0 : 20;
+
   return (
-    <div className="min-h-[100dvh] bg-[var(--as-bg)] text-[var(--as-text)] flex flex-col">
+    <div className="min-h-[100dvh] bg-[var(--as-bg)] text-[var(--as-text)] flex flex-col overflow-x-hidden">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 pt-safe bg-[var(--as-bg)]/90 backdrop-blur-md border-b border-[var(--as-border)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-4">
@@ -326,20 +453,30 @@ export default function App() {
             </span>
           </div>
 
-          <nav className="hidden md:flex items-center gap-6">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`text-sm font-medium whitespace-nowrap shrink-0 transition-colors pb-0.5 border-b-2 ${
-                  activeTab === item.id
-                    ? 'border-[var(--as-crimson-bright)] text-[var(--as-text)]'
-                    : 'border-transparent text-[var(--as-muted)] hover:text-[var(--as-text)]'
-                }`}
-              >
-                {item.id === 'config' ? 'Configuración' : item.label}
-              </button>
-            ))}
+          <nav className="hidden md:flex items-center gap-6" aria-label="Navegación de escritorio">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => navigateTab(item.id)}
+                  className={`relative text-sm font-medium whitespace-nowrap shrink-0 transition-colors py-1.5 ${
+                    active
+                      ? 'text-[var(--as-text)]'
+                      : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
+                  }`}
+                >
+                  {item.id === 'config' ? 'Configuración' : item.label}
+                  {active && (
+                    <motion.span
+                      layoutId="desktop-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute left-0 right-0 -bottom-[1px] h-0.5 rounded-full bg-[var(--as-crimson-bright)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </nav>
 
           <button
@@ -370,89 +507,106 @@ export default function App() {
           signals={intimateSignals}
         />
 
-        {activeTab === 'lista' && (
-          <ListaTab
-            coupleId={couple.id}
-            uid={user.uid}
-            myRole={myRole}
-            myName={myName}
-            partnerName={partnerName}
-            items={wishlistItems}
-            unreadSignalsCount={unreadSignalsCount}
-            unreadFlashCount={unreadFlashCount}
-            dailyAnsweredByMe={dailyAnsweredByMe}
-            onOpenSignals={() => setShowSignalsModal(true)}
-            onOpenDailyCard={() => setShowDailyModal(true)}
-            onOpenFlash={() => setShowFlashModal(true)}
-            onOpenPlaylist={() => setShowPlaylistModal(true)}
-            onOpenRoulette={() => setShowRouletteModal(true)}
-            onGoToCoupons={() => {
-              setPlanesSubTab('cupones');
-              setActiveTab('planes');
-            }}
-            onGoToPoses={() => {
-              setFantasySubTab('poses');
-              setActiveTab('fantasias');
-            }}
-          />
-        )}
+        <AnimatePresence mode="wait" custom={tabDirection}>
+          <motion.div
+            key={activeTab}
+            custom={tabDirection}
+            initial={{ opacity: 0, x: tabDirection * slideOffset }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -tabDirection * slideOffset }}
+            transition={{ duration: prefersReducedMotion ? 0.1 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="will-change-transform"
+          >
+            <Suspense fallback={<TabSkeleton />}>
+              {activeTab === 'lista' && (
+                <ListaTab
+                  coupleId={couple.id}
+                  uid={user.uid}
+                  myRole={myRole}
+                  myName={myName}
+                  partnerName={partnerName}
+                  items={wishlistItems}
+                  unreadSignalsCount={unreadSignalsCount}
+                  unreadFlashCount={unreadFlashCount}
+                  dailyAnsweredByMe={dailyAnsweredByMe}
+                  onOpenSignals={() => setShowSignalsModal(true)}
+                  onOpenDailyCard={() => setShowDailyModal(true)}
+                  onOpenFlash={() => setShowFlashModal(true)}
+                  onOpenPlaylist={() => {
+                    setOpenedPlaylist(true);
+                    setShowPlaylistModal(true);
+                  }}
+                  onOpenRoulette={() => setShowRouletteModal(true)}
+                  onGoToCoupons={() => {
+                    setPlanesSubTab('cupones');
+                    navigateTab('planes');
+                  }}
+                  onGoToPoses={() => {
+                    setFantasySubTab('poses');
+                    navigateTab('fantasias');
+                  }}
+                />
+              )}
 
-        {activeTab === 'fantasias' && (
-          <FantasiasTab
-            coupleId={couple.id}
-            uid={user.uid}
-            myRole={myRole}
-            partnerName={partnerName}
-            activeSubTab={fantasySubTab}
-            onChangeSubTab={setFantasySubTab}
-            fantasies={fantasies}
-            poseStatuses={poseStatuses}
-            favorites={favoriteFantasies}
-          />
-        )}
+              {activeTab === 'fantasias' && (
+                <FantasiasTab
+                  coupleId={couple.id}
+                  uid={user.uid}
+                  myRole={myRole}
+                  partnerName={partnerName}
+                  activeSubTab={fantasySubTab}
+                  onChangeSubTab={setFantasySubTab}
+                  fantasies={fantasies}
+                  poseStatuses={poseStatuses}
+                  favorites={favoriteFantasies}
+                />
+              )}
 
-        {activeTab === 'planes' && (
-          <PlanesTab
-            coupleId={couple.id}
-            uid={user.uid}
-            myRole={myRole}
-            myName={myName}
-            partnerName={partnerName}
-            activeSubTab={planesSubTab}
-            onChangeSubTab={setPlanesSubTab}
-            posts={nextTimePosts}
-            coupons={coupons}
-            wishlistItems={wishlistItems}
-          />
-        )}
+              {activeTab === 'planes' && (
+                <PlanesTab
+                  coupleId={couple.id}
+                  uid={user.uid}
+                  myRole={myRole}
+                  myName={myName}
+                  partnerName={partnerName}
+                  activeSubTab={planesSubTab}
+                  onChangeSubTab={setPlanesSubTab}
+                  posts={nextTimePosts}
+                  coupons={coupons}
+                  wishlistItems={wishlistItems}
+                />
+              )}
 
-        {activeTab === 'historial' && (
-          <HistorialTab
-            coupleId={couple.id}
-            uid={user.uid}
-            myRole={myRole}
-            myName={myName}
-            partnerName={partnerName}
-            logs={activityLogs}
-            wishlistItems={wishlistItems}
-          />
-        )}
+              {activeTab === 'historial' && (
+                <HistorialTab
+                  coupleId={couple.id}
+                  uid={user.uid}
+                  myRole={myRole}
+                  myName={myName}
+                  partnerName={partnerName}
+                  logs={activityLogs}
+                  wishlistItems={wishlistItems}
+                />
+              )}
 
-        {activeTab === 'config' && (
-          <ConfigTab
-            couple={couple}
-            uid={user.uid}
-            myRole={myRole}
-            agreements={agreements}
-            theme={theme}
-            onChangeTheme={setTheme}
-            hasPin={Boolean(pinCode)}
-            onSetPin={handleSetPin}
-            panicMode={panicMode}
-            onChangePanicMode={handleChangePanicMode}
-            onTriggerPanic={() => setIsPanicActive(true)}
-          />
-        )}
+              {activeTab === 'config' && (
+                <ConfigTab
+                  couple={couple}
+                  uid={user.uid}
+                  myRole={myRole}
+                  agreements={agreements}
+                  theme={theme}
+                  onChangeTheme={setTheme}
+                  hasPin={Boolean(pinCode)}
+                  onSetPin={handleSetPin}
+                  panicMode={panicMode}
+                  onChangePanicMode={handleChangePanicMode}
+                  onTriggerPanic={() => setIsPanicActive(true)}
+                />
+              )}
+            </Suspense>
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       {/* Mobile Bottom Tab Bar (5 tabs) */}
@@ -467,11 +621,18 @@ export default function App() {
             return (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                onClick={() => navigateTab(item.id)}
+                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
                   active ? 'text-[var(--as-crimson-bright)]' : 'text-[var(--as-muted)]'
                 }`}
               >
+                {active && (
+                  <motion.span
+                    layoutId="mobile-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="absolute top-0 w-8 h-0.5 rounded-full bg-[var(--as-crimson-bright)]"
+                  />
+                )}
                 <Icon className="w-5 h-5" />
                 <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">
                   {item.id === 'config' ? 'Config.' : item.label}
@@ -483,61 +644,63 @@ export default function App() {
       </nav>
 
       {/* Live Modals */}
-      {showSignalsModal && (
-        <SignalsModal
-          coupleId={couple.id}
-          uid={user.uid}
-          myRole={myRole}
-          partnerName={partnerName}
-          signals={intimateSignals}
-          onClose={() => setShowSignalsModal(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showSignalsModal && (
+          <SignalsModal
+            coupleId={couple.id}
+            uid={user.uid}
+            myRole={myRole}
+            partnerName={partnerName}
+            signals={intimateSignals}
+            onClose={() => setShowSignalsModal(false)}
+          />
+        )}
 
-      {showDailyModal && (
-        <DailyQuestionModal
-          coupleId={couple.id}
-          uid={user.uid}
-          myRole={myRole}
-          myName={myName}
-          partnerName={partnerName}
-          questions={dailyQuestions}
-          onClose={() => setShowDailyModal(false)}
-        />
-      )}
+        {showDailyModal && (
+          <DailyQuestionModal
+            coupleId={couple.id}
+            uid={user.uid}
+            myRole={myRole}
+            myName={myName}
+            partnerName={partnerName}
+            questions={dailyQuestions}
+            onClose={() => setShowDailyModal(false)}
+          />
+        )}
 
-      {showFlashModal && (
-        <FlashMessagesModal
-          coupleId={couple.id}
-          uid={user.uid}
-          myRole={myRole}
-          partnerName={partnerName}
-          messages={flashMessages}
-          onClose={() => setShowFlashModal(false)}
-        />
-      )}
+        {showFlashModal && (
+          <FlashMessagesModal
+            coupleId={couple.id}
+            uid={user.uid}
+            myRole={myRole}
+            partnerName={partnerName}
+            messages={flashMessages}
+            onClose={() => setShowFlashModal(false)}
+          />
+        )}
 
-      {showPlaylistModal && (
-        <PlaylistModal
-          coupleId={couple.id}
-          uid={user.uid}
-          myRole={myRole}
-          myName={myName}
-          partnerName={partnerName}
-          tracks={playlistTracks}
-          onClose={() => setShowPlaylistModal(false)}
-        />
-      )}
+        {showPlaylistModal && (
+          <PlaylistModal
+            coupleId={couple.id}
+            uid={user.uid}
+            myRole={myRole}
+            myName={myName}
+            partnerName={partnerName}
+            tracks={playlistTracks}
+            onClose={() => setShowPlaylistModal(false)}
+          />
+        )}
 
-      {showRouletteModal && (
-        <RouletteModal
-          coupleId={couple.id}
-          uid={user.uid}
-          myRole={myRole}
-          wishlistItems={wishlistItems}
-          onClose={() => setShowRouletteModal(false)}
-        />
-      )}
+        {showRouletteModal && (
+          <RouletteModal
+            coupleId={couple.id}
+            uid={user.uid}
+            myRole={myRole}
+            wishlistItems={wishlistItems}
+            onClose={() => setShowRouletteModal(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
