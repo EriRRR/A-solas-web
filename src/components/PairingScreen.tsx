@@ -36,6 +36,12 @@ export const PairingScreen: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!displayName && defaultName) {
+      setDisplayName(defaultName);
+    }
+  }, [defaultName, displayName]);
+
+  useEffect(() => {
     try {
       if (inviteCode.trim()) {
         sessionStorage.setItem(PENDING_CODE_KEY, inviteCode.trim().toUpperCase());
@@ -62,6 +68,7 @@ export const PairingScreen: React.FC<Props> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError(null);
     setLoading(true);
     onPairingStart?.();
@@ -88,6 +95,7 @@ export const PairingScreen: React.FC<Props> = ({
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError(null);
     setLoading(true);
     onPairingStart?.();

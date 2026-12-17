@@ -105,12 +105,17 @@ export async function createCoupleSpace(uid: string, displayName: string): Promi
     updatedAt: serverTimestamp(),
   });
 
-  batch.update(doc(db, 'users', uid), {
-    activeCoupleId: coupleId,
-    roleInCouple: 'PARTNER_ONE',
-    displayName: cleanName,
-    updatedAt: serverTimestamp(),
-  });
+  batch.set(
+    doc(db, 'users', uid),
+    {
+      userId: uid,
+      activeCoupleId: coupleId,
+      roleInCouple: 'PARTNER_ONE',
+      displayName: cleanName,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
 
   try {
     await batch.commit();
@@ -175,12 +180,17 @@ export async function joinCoupleWithCode(
         const coupleData = existingCoupleSnap.data() as Omit<CoupleSpace, 'id'>;
         const members: string[] = Array.isArray(coupleData.memberUids) ? coupleData.memberUids : [];
         if (coupleData.partnerTwoUid === uid || members.includes(uid)) {
-          await updateDoc(doc(db, 'users', uid), {
-            activeCoupleId: coupleId,
-            roleInCouple: 'PARTNER_TWO',
-            displayName: cleanName,
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(
+            doc(db, 'users', uid),
+            {
+              userId: uid,
+              activeCoupleId: coupleId,
+              roleInCouple: 'PARTNER_TWO',
+              displayName: cleanName,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
           return {
             coupleId,
             role: 'PARTNER_TWO',
@@ -223,12 +233,17 @@ export async function joinCoupleWithCode(
     claimedByUid: uid,
     updatedAt: serverTimestamp(),
   });
-  batch.update(doc(db, 'users', uid), {
-    activeCoupleId: coupleId,
-    roleInCouple: 'PARTNER_TWO',
-    displayName: cleanName,
-    updatedAt: serverTimestamp(),
-  });
+  batch.set(
+    doc(db, 'users', uid),
+    {
+      userId: uid,
+      activeCoupleId: coupleId,
+      roleInCouple: 'PARTNER_TWO',
+      displayName: cleanName,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
 
   try {
     await batch.commit();
