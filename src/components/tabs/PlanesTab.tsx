@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CalendarClock, Check, Gift, Plus, Trash2, X } from 'lucide-react';
+import { CalendarClock, Check, Gift, MessageSquareHeart, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type {
   ActiveRole,
   Coupon,
@@ -35,7 +35,7 @@ const PLAN_KIND_LABELS: Record<PlanKind, string> = {
   ROMANTIC_DATE: 'Cita romántica',
   UPCOMING_PLAN: 'Próximo plan',
   SPECIAL_ACTIVITY: 'Actividad especial',
-  WISHLIST_PICK: 'De vuestra lista',
+  WISHLIST_PICK: 'De la lista',
 };
 
 const VOTE_LABELS: Record<VoteState, string> = {
@@ -58,6 +58,7 @@ export const PlanesTab: React.FC<Props> = ({
   wishlistItems,
 }) => {
   const [showAddPlan, setShowAddPlan] = useState(false);
+  const [editingPlan, setEditingPlan] = useState<NextTimePost | null>(null);
   const [pTitle, setPTitle] = useState('');
   const [pMessage, setPMessage] = useState('');
   const [pKind, setPKind] = useState<PlanKind>('ROMANTIC_DATE');
@@ -75,25 +76,60 @@ export const PlanesTab: React.FC<Props> = ({
   const [redeemWhen, setRedeemWhen] = useState('Este fin de semana');
   const [redeeming, setRedeeming] = useState(false);
 
+  const [reactingPostId, setReactingPostId] = useState<string | null>(null);
+  const [reactionDraft, setReactionDraft] = useState('');
+
+  const openCreatePlanModal = () => {
+    setEditingPlan(null);
+    setPTitle('');
+    setPMessage('');
+    setPKind('ROMANTIC_DATE');
+    setPWhen('');
+    setPWishId('');
+    setShowAddPlan(true);
+  };
+
+  const openEditPlanModal = (post: NextTimePost) => {
+    setEditingPlan(post);
+    setPTitle(post.title);
+    setPMessage(post.message || '');
+    setPKind(post.planKind);
+    setPWhen(post.targetWhen || '');
+    setPWishId(post.mentionedItemIds?.[0] || '');
+    setShowAddPlan(true);
+  };
+
   const handleCreatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pTitle.trim()) return;
     setSavingPlan(true);
     try {
       const linkedWish = wishlistItems.find((w) => w.id === pWishId);
-      await addNextTimePost(coupleId, uid, {
-        authorRole: myRole,
-        title: pTitle,
-        message: pMessage,
-        planKind: pKind,
-        targetWhen: pWhen,
-        mentionedItemIds: linkedWish ? [linkedWish.id] : [],
-        mentionedItemTitles: linkedWish ? [linkedWish.title] : [],
-        partnerReaction: '',
-        partnerOneVote: myRole === 'PARTNER_ONE' ? 'YES' : 'PENDING',
-        partnerTwoVote: myRole === 'PARTNER_TWO' ? 'YES' : 'PENDING',
-        status: 'ACTIVE',
-      });
+      if (editingPlan) {
+        await updateNextTimePost(coupleId, editingPlan.id, {
+          title: pTitle.trim().slice(0, 140),
+          message: pMessage.trim().slice(0, 1000),
+          planKind: pKind,
+          targetWhen: pWhen.trim().slice(0, 120),
+          mentionedItemIds: linkedWish ? [linkedWish.id] : [],
+          mentionedItemTitles: linkedWish ? [linkedWish.title] : [],
+        });
+      } else {
+        await addNextTimePost(coupleId, uid, {
+          authorRole: myRole,
+          title: pTitle,
+          message: pMessage,
+          planKind: pKind,
+          targetWhen: pWhen,
+          mentionedItemIds: linkedWish ? [linkedWish.id] : [],
+          mentionedItemTitles: linkedWish ? [linkedWish.title] : [],
+          partnerReaction: '',
+          partnerOneVote: myRole === 'PARTNER_ONE' ? 'YES' : 'PENDING',
+          partnerTwoVote: myRole === 'PARTNER_TWO' ? 'YES' : 'PENDING',
+          status: 'ACTIVE',
+        });
+      }
+      setEditingPlan(null);
       setPTitle('');
       setPMessage('');
       setPWhen('');
@@ -179,7 +215,7 @@ export const PlanesTab: React.FC<Props> = ({
               <p className="text-xs text-[var(--as-muted)]">Propuestas con votación de ambos para elegir la siguiente cita.</p>
             </div>
             <button
-              onClick={() => setShowAddPlan(true)}
+              onClick={openCreatePlanModal}
               className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -211,8 +247,8 @@ export const PlanesTab: React.FC<Props> = ({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--as-muted)]">
                           <span className="text-[var(--as-gold)] font-medium">{PLAN_KIND_LABELS[post.planKind]}</span>
                           {post.targetWhen && (
                             <>
@@ -223,10 +259,10 @@ export const PlanesTab: React.FC<Props> = ({
                           <span aria-hidden="true">·</span>
                           <span>{post.status === 'DONE' ? 'Realizado' : bothYes ? 'Confirmado' : 'Votando'}</span>
                         </div>
-                        <h3 className="text-base font-semibold text-[var(--as-text)] mt-1">{post.title}</h3>
+                        <h3 className="text-base font-semibold text-[var(--as-text)] mt-1 break-words">{post.title}</h3>
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           onClick={() =>
                             updateNextTimePost(coupleId, post.id, {
@@ -234,16 +270,23 @@ export const PlanesTab: React.FC<Props> = ({
                             })
                           }
                           aria-label="Cambiar estado"
-                          className={`p-2 rounded-lg transition-colors ${
+                          className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors ${
                             post.status === 'DONE' ? 'text-[var(--as-gold)]' : 'text-[var(--as-subtle)] hover:text-[var(--as-text)]'
                           }`}
                         >
                           <Check className="w-4 h-4" />
                         </button>
                         <button
+                          onClick={() => openEditPlanModal(post)}
+                          aria-label="Editar propuesta"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-gold)]"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
                           onClick={() => deleteSubcollectionDoc(coupleId, 'nextTimePosts', post.id)}
                           aria-label="Eliminar propuesta"
-                          className="p-2 text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -258,13 +301,20 @@ export const PlanesTab: React.FC<Props> = ({
                       </p>
                     )}
 
+                    {post.partnerReaction && (
+                      <p className="text-[11px] text-[var(--as-muted)] flex items-center gap-1.5">
+                        <MessageSquareHeart className="w-3.5 h-3.5 text-[var(--as-gold)] shrink-0" />
+                        <span>Nota rápida: {post.partnerReaction}</span>
+                      </p>
+                    )}
+
                     <div className="pt-2 border-t border-[var(--as-border)]/70 space-y-2">
                       <div className="flex items-center justify-between text-xs text-[var(--as-subtle)]">
                         <span>
-                          {partnerName}: <strong className="text-[var(--as-text)]">{VOTE_LABELS[partnerVote]}</strong>
+                          Pareja: <strong className="text-[var(--as-text)]">{VOTE_LABELS[partnerVote]}</strong>
                         </span>
                         <span>
-                          {myName.split(' ')[0]}: <strong className="text-[var(--as-text)]">{VOTE_LABELS[myVote]}</strong>
+                          Mi voto: <strong className="text-[var(--as-text)]">{VOTE_LABELS[myVote]}</strong>
                         </span>
                       </div>
 
@@ -272,6 +322,7 @@ export const PlanesTab: React.FC<Props> = ({
                         {(['YES', 'MAYBE', 'NO'] as VoteState[]).map((v) => (
                           <button
                             key={v}
+                            type="button"
                             onClick={() => handleVote(post, v)}
                             className={`min-h-[38px] rounded-lg text-xs font-medium border transition-colors ${
                               myVote === v
@@ -285,6 +336,42 @@ export const PlanesTab: React.FC<Props> = ({
                           </button>
                         ))}
                       </div>
+
+                      {reactingPostId === post.id ? (
+                        <div className="flex gap-1.5 pt-1">
+                          <input
+                            type="text"
+                            maxLength={240}
+                            value={reactionDraft}
+                            onChange={(e) => setReactionDraft(e.target.value)}
+                            placeholder="Añade una reacción o nota breve..."
+                            className="flex-1 min-h-[36px] rounded-lg border border-[var(--as-border)] bg-[var(--as-elevated)] px-2.5 text-xs text-[var(--as-text)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await updateNextTimePost(coupleId, post.id, {
+                                partnerReaction: reactionDraft.trim().slice(0, 240),
+                              });
+                              setReactingPostId(null);
+                            }}
+                            className="px-3 rounded-lg bg-[var(--as-gold)] text-black text-xs font-semibold"
+                          >
+                            Guardar
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReactingPostId(post.id);
+                            setReactionDraft(post.partnerReaction || '');
+                          }}
+                          className="text-[11px] text-[var(--as-subtle)] hover:text-[var(--as-text)] text-left"
+                        >
+                          {post.partnerReaction ? 'Editar reacción' : '+ Añadir reacción rápida'}
+                        </button>
+                      )}
                     </div>
                   </article>
                 );
@@ -314,7 +401,7 @@ export const PlanesTab: React.FC<Props> = ({
             <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-2">
               <p className="font-display text-xl">No hay cupones todavía</p>
               <p className="text-xs text-[var(--as-muted)]">
-                Crea un vale especial para {partnerName} o regala uno desde tus Fantasías Favoritas.
+                Crea un vale especial para tu pareja o regala uno desde tus Fantasías Favoritas.
               </p>
             </div>
           ) : (
@@ -337,16 +424,16 @@ export const PlanesTab: React.FC<Props> = ({
                         <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
                           <span className="text-[var(--as-gold)] font-medium">{coupon.categoryLabel || 'Especial'}</span>
                           <span aria-hidden="true">·</span>
-                          <span>{isForMe ? `Para ti` : `Para ${partnerName}`}</span>
+                          <span>{isForMe ? 'Para ti' : 'Para pareja'}</span>
                           <span aria-hidden="true">·</span>
                           <span>{isAvailable ? 'Disponible' : 'Canjeado'}</span>
                         </div>
                         <button
                           onClick={() => deleteSubcollectionDoc(coupleId, 'coupons', coupon.id)}
                           aria-label="Eliminar cupón"
-                          className="p-1.5 text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)] shrink-0"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                       <h3 className="text-base font-semibold text-[var(--as-text)]">{coupon.title}</h3>
@@ -377,14 +464,31 @@ export const PlanesTab: React.FC<Props> = ({
 
       {/* Modal Add Plan */}
       {showAddPlan && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAddPlan(false);
+              setEditingPlan(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
             onSubmit={handleCreatePlan}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-2xl font-semibold">Proponer plan</h3>
-              <button type="button" onClick={() => setShowAddPlan(false)} className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)]">
+              <h3 className="font-display text-2xl font-semibold">
+                {editingPlan ? 'Editar propuesta' : 'Proponer plan'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddPlan(false);
+                  setEditingPlan(null);
+                }}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)]"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -397,7 +501,7 @@ export const PlanesTab: React.FC<Props> = ({
               placeholder="Título del plan"
               className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 text-sm text-[var(--as-text)]"
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <select
                 value={pKind}
                 onChange={(e) => setPKind(e.target.value as PlanKind)}
@@ -444,7 +548,7 @@ export const PlanesTab: React.FC<Props> = ({
               disabled={savingPlan}
               className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] text-sm font-semibold text-white"
             >
-              {savingPlan ? 'Enviando...' : 'Publicar propuesta'}
+              {savingPlan ? 'Guardando...' : editingPlan ? 'Guardar cambios' : 'Publicar propuesta'}
             </button>
           </form>
         </div>
@@ -452,10 +556,15 @@ export const PlanesTab: React.FC<Props> = ({
 
       {/* Modal Add Coupon */}
       {showAddCoupon && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddCoupon(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
             onSubmit={handleCreateCoupon}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-semibold">Regalar cupón</h3>
@@ -493,7 +602,7 @@ export const PlanesTab: React.FC<Props> = ({
               disabled={savingCoupon}
               className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] text-sm font-semibold text-white"
             >
-              {savingCoupon ? 'Creando...' : `Enviar cupón a ${partnerName}`}
+              {savingCoupon ? 'Creando...' : 'Enviar cupón a pareja'}
             </button>
           </form>
         </div>
@@ -501,10 +610,15 @@ export const PlanesTab: React.FC<Props> = ({
 
       {/* Modal Redeem Coupon */}
       {redeemTarget && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRedeemTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
             onSubmit={handleRedeemConfirm}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-semibold">Canjear cupón</h3>

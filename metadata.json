@@ -1,6 +1,6 @@
 {
   "name": "A Solas",
   "description": "Espacio privado sincronizado para parejas con deseos, fantasías, planes, historial y señales en vivo.",
-  "requestFramePermissions": ["microphone"],
+  "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

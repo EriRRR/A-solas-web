@@ -9,6 +9,7 @@
         "activeCoupleId": { "type": "string", "maxLength": 128 },
         "roleInCouple": { "type": "string", "enum": ["NONE", "PARTNER_ONE", "PARTNER_TWO"] },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownCoupleId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -99,7 +100,8 @@
         "category": { "type": "string", "maxLength": 40 },
         "rating": { "type": "integer" },
         "initiatedBy": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO", "BOTH"] },
-        "occurredAtMillis": { "type": "integer" }
+        "occurredAtMillis": { "type": "integer" },
+        "accessories": { "type": "array" }
       },
       "required": ["coupleId", "userId", "title", "category", "rating", "initiatedBy", "occurredAtMillis"]
     },
@@ -120,6 +122,19 @@
         "photoFileNames": { "type": "array" }
       },
       "required": ["coupleId", "userId", "title", "mood", "partnerOneInterest", "partnerTwoInterest", "secretMode", "matched"]
+    },
+    "PrivateFantasy": {
+      "title": "PrivateFantasy",
+      "description": "Fantasía estrictamente privada de cada usuario, conservada aunque cambie o desvincule su pareja.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "scenario": { "type": "string", "maxLength": 1200 },
+        "mood": { "type": "string", "enum": ["SUAVE", "APASIONADA", "ATREVIDA", "ROL", "LUGAR"] },
+        "photoFileNames": { "type": "array" }
+      },
+      "required": ["userId", "title", "mood"]
     },
     "FavoriteFantasy": {
       "title": "FavoriteFantasy",
@@ -265,7 +280,11 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Perfil y estado de emparejamiento de cada usuario."
+      "description": "Perfil, espacio propio guardado y estado de emparejamiento de cada usuario."
+    },
+    "/users/{userId}/privateFantasies/{fantasyId}": {
+      "schema": { "$ref": "#/entities/PrivateFantasy" },
+      "description": "Espacio personal de fantasías privadas de cada usuario, independiente del vínculo de pareja."
     },
     "/coupleInvites/{inviteCode}": {
       "schema": { "$ref": "#/entities/CoupleInvite" },

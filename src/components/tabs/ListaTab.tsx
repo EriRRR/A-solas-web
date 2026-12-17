@@ -8,6 +8,7 @@ import {
   Gift,
   Heart,
   Music2,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -27,7 +28,13 @@ import {
   updateWishlistItem,
 } from '../../services/coupleService';
 import type { CompressedPhotoResult } from '../../lib/imageCompression';
+import {
+  extractPresetKey,
+  mergePhotoAndPreset,
+  stripPresetTokens,
+} from '../../lib/referenceMedia';
 import { LazyPhotoStrip, PhotoAttachmentInput } from '../PhotoAttachments';
+import { ReferenceBanner, ReferenceVisualPicker } from '../ReferenceVisual';
 
 interface Props {
   coupleId: string;
@@ -86,11 +93,14 @@ export const ListaTab: React.FC<Props> = ({
   const [category, setCategory] = useState<'ALL' | WishlistCategory>('ALL');
   const [consentFilter, setConsentFilter] = useState<'ALL' | 'MATCH' | 'OPEN'>('ALL');
   const [showAdd, setShowAdd] = useState(false);
+  const [editingItem, setEditingItem] = useState<WishlistItem | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
   const [newNotes, setNewNotes] = useState('');
   const [newCategory, setNewCategory] = useState<WishlistCategory>('ROMANCE');
   const [newMyConsent, setNewMyConsent] = useState<ConsentState>('ACCEPT');
+  const [selectedPresetKey, setSelectedPresetKey] = useState<string | null>(null);
+  const [existingPhotoNames, setExistingPhotoNames] = useState<string[]>([]);
   const [newPhotos, setNewPhotos] = useState<CompressedPhotoResult[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -121,24 +131,64 @@ export const ListaTab: React.FC<Props> = ({
     });
   }, [items, search, category, consentFilter, uid]);
 
+  const openCreateModal = () => {
+    setEditingItem(null);
+    setNewTitle('');
+    setNewNotes('');
+    setNewCategory('ROMANCE');
+    setNewMyConsent('ACCEPT');
+    setSelectedPresetKey(null);
+    setExistingPhotoNames([]);
+    setNewPhotos([]);
+    setShowAdd(true);
+  };
+
+  const openEditModal = (item: WishlistItem) => {
+    setEditingItem(item);
+    setNewTitle(item.title);
+    setNewNotes(item.notes || '');
+    setNewCategory(item.category);
+    setSelectedPresetKey(extractPresetKey(item.photoFileNames));
+    setExistingPhotoNames(stripPresetTokens(item.photoFileNames));
+    setNewPhotos([]);
+    setShowAdd(true);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
     setSaving(true);
     try {
-      await addWishlistItem(coupleId, uid, {
-        title: newTitle,
-        notes: newNotes,
-        category: newCategory,
-        myConsent: newMyConsent,
-        partnerConsent: 'NEGOTIABLE',
-        proposedBy: myRole as InitiatorRole,
-        completed: false,
-        completedCount: 0,
-        photoFileNames: newPhotos.map((p) => p.fileName),
-      });
+      const mergedPhotos = mergePhotoAndPreset(
+        [...existingPhotoNames, ...newPhotos.map((p) => p.fileName)],
+        selectedPresetKey,
+        5
+      );
+      if (editingItem) {
+        await updateWishlistItem(coupleId, editingItem.id, {
+          title: newTitle.trim().slice(0, 140),
+          notes: newNotes.trim().slice(0, 800),
+          category: newCategory,
+          photoFileNames: mergedPhotos,
+        });
+      } else {
+        await addWishlistItem(coupleId, uid, {
+          title: newTitle,
+          notes: newNotes,
+          category: newCategory,
+          myConsent: newMyConsent,
+          partnerConsent: 'NEGOTIABLE',
+          proposedBy: myRole as InitiatorRole,
+          completed: false,
+          completedCount: 0,
+          photoFileNames: mergedPhotos,
+        });
+      }
+      setEditingItem(null);
       setNewTitle('');
       setNewNotes('');
+      setSelectedPresetKey(null);
+      setExistingPhotoNames([]);
       setNewPhotos([]);
       setShowAdd(false);
     } finally {
@@ -191,7 +241,7 @@ export const ListaTab: React.FC<Props> = ({
     {
       id: 'playlist',
       label: 'Playlist Íntima',
-      sub: 'Vuestra música',
+      sub: 'Música en pareja',
       icon: Music2,
       accent: false,
       onClick: onOpenPlaylist,
@@ -229,7 +279,7 @@ export const ListaTab: React.FC<Props> = ({
         <div className="flex items-center justify-between mb-2.5">
           <h2 className="font-display text-2xl font-semibold text-[var(--as-text)]">Para hoy</h2>
           <button
-            onClick={() => setShowAdd(true)}
+            onClick={openCreateModal}
             className="min-h-[40px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -272,12 +322,12 @@ export const ListaTab: React.FC<Props> = ({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar en vuestra lista..."
+              placeholder="Buscar en la lista..."
               className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-3.5 py-2 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)] shrink-0">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)] overflow-x-auto no-scrollbar shrink-0">
             {[
               { id: 'ALL', label: 'Todos' },
               { id: 'MATCH', label: 'Coincidimos' },
@@ -286,7 +336,7 @@ export const ListaTab: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setConsentFilter(tab.id as typeof consentFilter)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`min-h-[36px] flex-1 sm:flex-initial px-3 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                   consentFilter === tab.id
                     ? 'bg-[var(--as-crimson)] text-white'
                     : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
@@ -320,7 +370,7 @@ export const ListaTab: React.FC<Props> = ({
         <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-2">
           <p className="font-display text-xl text-[var(--as-text)]">Sin deseos en esta vista</p>
           <p className="text-xs text-[var(--as-muted)]">
-            Añade una idea nueva o cambia los filtros para ver vuestra lista compartida.
+            Añade una idea nueva o cambia los filtros para ver la lista compartida.
           </p>
         </div>
       ) : (
@@ -333,7 +383,14 @@ export const ListaTab: React.FC<Props> = ({
                 key={item.id}
                 className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-4 flex flex-col justify-between gap-3"
               >
-                <div className="space-y-2">
+                <div className="space-y-2.5">
+                  <ReferenceBanner
+                    title={item.title}
+                    details={item.notes}
+                    category={item.category}
+                    photoFileNames={item.photoFileNames}
+                  />
+
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
@@ -356,55 +413,93 @@ export const ListaTab: React.FC<Props> = ({
                       </h3>
                     </div>
 
-                    <button
-                      onClick={() => handleToggleCompleted(item)}
-                      aria-label={item.completed ? 'Marcar pendiente' : 'Marcar cumplido'}
-                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[var(--as-gold)] hover:bg-[var(--as-elevated)] transition-colors shrink-0"
-                    >
-                      {item.completed ? (
-                        <CheckCircle2 className="w-5 h-5 text-[var(--as-gold)]" />
-                      ) : (
-                        <Circle className="w-5 h-5 text-[var(--as-subtle)]" />
+                    <div className="flex items-center gap-1 shrink-0">
+                      {item.completed && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateWishlistItem(coupleId, item.id, {
+                              completedCount: item.completedCount + 1,
+                            })
+                          }
+                          aria-label="Registrar otra vez"
+                          title="Sumar una vez más vivido"
+                          className="min-w-[38px] min-h-[38px] px-2 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-mono-num font-semibold text-[var(--as-gold)] hover:border-[var(--as-gold)] transition-colors"
+                        >
+                          +1
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleCompleted(item)}
+                        aria-label={item.completed ? 'Marcar pendiente' : 'Marcar cumplido'}
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[var(--as-gold)] hover:bg-[var(--as-elevated)] transition-colors shrink-0"
+                      >
+                        {item.completed ? (
+                          <CheckCircle2 className="w-5 h-5 text-[var(--as-gold)]" />
+                        ) : (
+                          <Circle className="w-5 h-5 text-[var(--as-subtle)]" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {item.notes && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{item.notes}</p>}
-                  <LazyPhotoStrip fileNames={item.photoFileNames} />
+                  {stripPresetTokens(item.photoFileNames).length > 1 && (
+                    <LazyPhotoStrip fileNames={stripPresetTokens(item.photoFileNames).slice(1)} />
+                  )}
                 </div>
 
                 <div className="pt-2 border-t border-[var(--as-border)]/70 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="text-[var(--as-subtle)]">
-                      {partnerName}: <strong className="text-[var(--as-text)] font-medium">{CONSENT_LABELS[theirs]}</strong>
+                      Pareja: <strong className="text-[var(--as-text)] font-medium">{CONSENT_LABELS[theirs]}</strong>
                     </span>
-                    <button
-                      onClick={() => deleteSubcollectionDoc(coupleId, 'wishlistItems', item.id)}
-                      aria-label="Eliminar deseo"
-                      className="p-1.5 text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)] transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(item)}
+                        aria-label="Editar deseo"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-gold)] transition-colors"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteSubcollectionDoc(coupleId, 'wishlistItems', item.id)}
+                        aria-label="Eliminar deseo"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)] transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['ACCEPT', 'NEGOTIABLE', 'DECLINE'] as ConsentState[]).map((state) => (
-                      <button
-                        key={state}
-                        onClick={() => handleSetMyConsent(item, state)}
-                        className={`min-h-[38px] rounded-lg text-[11px] font-medium px-2 transition-colors border ${
-                          mine === state
-                            ? state === 'ACCEPT'
-                              ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
-                              : state === 'NEGOTIABLE'
-                                ? 'bg-[var(--as-elevated)] border-[var(--as-gold)] text-[var(--as-gold)]'
-                                : 'bg-[var(--as-elevated)] border-[var(--as-subtle)] text-[var(--as-text)]'
-                            : 'border-[var(--as-border)] bg-transparent text-[var(--as-muted)] hover:text-[var(--as-text)]'
-                        }`}
-                      >
-                        {myName.split(' ')[0]}: {CONSENT_LABELS[state]}
-                      </button>
-                    ))}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--as-subtle)]">
+                      <span>Mi voto</span>
+                      <span className="text-[var(--as-text)]/80 font-medium">{CONSENT_LABELS[mine]}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['ACCEPT', 'NEGOTIABLE', 'DECLINE'] as ConsentState[]).map((state) => (
+                        <button
+                          key={state}
+                          type="button"
+                          onClick={() => handleSetMyConsent(item, state)}
+                          className={`min-h-[38px] rounded-lg text-[11px] font-medium px-2 transition-colors border ${
+                            mine === state
+                              ? state === 'ACCEPT'
+                                ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
+                                : state === 'NEGOTIABLE'
+                                  ? 'bg-[var(--as-elevated)] border-[var(--as-gold)] text-[var(--as-gold)]'
+                                  : 'bg-[var(--as-elevated)] border-[var(--as-subtle)] text-[var(--as-text)]'
+                              : 'border-[var(--as-border)] bg-transparent text-[var(--as-muted)] hover:text-[var(--as-text)]'
+                          }`}
+                        >
+                          {CONSENT_LABELS[state]}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </article>
@@ -413,18 +508,31 @@ export const ListaTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Add Wish Modal */}
+      {/* Add / Edit Wish Modal */}
       {showAdd && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAdd(false);
+              setEditingItem(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
             onSubmit={handleCreate}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4 max-h-[90dvh] overflow-y-auto overscroll-contain"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-2xl font-semibold">Añadir a la lista</h3>
+              <h3 className="font-display text-2xl font-semibold">
+                {editingItem ? 'Editar deseo' : 'Añadir a la lista'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowAdd(false)}
+                onClick={() => {
+                  setShowAdd(false);
+                  setEditingItem(null);
+                }}
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)]"
               >
                 <X className="w-5 h-5" />
@@ -444,7 +552,7 @@ export const ListaTab: React.FC<Props> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className={editingItem ? 'space-y-1.5' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
               <div className="space-y-1.5">
                 <label className="text-xs text-[var(--as-muted)]">Categoría</label>
                 <select
@@ -459,18 +567,20 @@ export const ListaTab: React.FC<Props> = ({
                   ))}
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <label className="text-xs text-[var(--as-muted)]">Tu postura inicial</label>
-                <select
-                  value={newMyConsent}
-                  onChange={(e) => setNewMyConsent(e.target.value as ConsentState)}
-                  className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)]"
-                >
-                  <option value="ACCEPT">Sí, quiero</option>
-                  <option value="NEGOTIABLE">Negociable</option>
-                  <option value="DECLINE">Paso</option>
-                </select>
-              </div>
+              {!editingItem && (
+                <div className="space-y-1.5">
+                  <label className="text-xs text-[var(--as-muted)]">Tu postura inicial</label>
+                  <select
+                    value={newMyConsent}
+                    onChange={(e) => setNewMyConsent(e.target.value as ConsentState)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)]"
+                  >
+                    <option value="ACCEPT">Sí, quiero</option>
+                    <option value="NEGOTIABLE">Negociable</option>
+                    <option value="DECLINE">Paso</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -485,14 +595,52 @@ export const ListaTab: React.FC<Props> = ({
               />
             </div>
 
-            <PhotoAttachmentInput photos={newPhotos} onChange={setNewPhotos} maxPhotos={4} />
+            <ReferenceVisualPicker
+              title={newTitle}
+              details={newNotes}
+              category={newCategory}
+              selectedPresetKey={selectedPresetKey}
+              onSelectPresetKey={setSelectedPresetKey}
+              existingPhotoNames={existingPhotoNames}
+              newPhotos={newPhotos}
+            />
+
+            {editingItem && existingPhotoNames.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="text-xs text-[var(--as-muted)]">Fotos actuales</span>
+                <div className="flex flex-wrap gap-2">
+                  {existingPhotoNames.map((name) => (
+                    <div
+                      key={name}
+                      className="flex items-center gap-1.5 rounded-lg border border-[var(--as-border)] bg-[var(--as-elevated)] px-2.5 py-1.5 text-[11px] text-[var(--as-text)]"
+                    >
+                      <span className="max-w-[140px] truncate">{name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setExistingPhotoNames((prev) => prev.filter((n) => n !== name))}
+                        aria-label={`Quitar ${name}`}
+                        className="text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <PhotoAttachmentInput
+              photos={newPhotos}
+              onChange={setNewPhotos}
+              maxPhotos={Math.max(0, 4 - existingPhotoNames.length)}
+            />
 
             <button
               type="submit"
               disabled={saving}
               className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] text-sm font-semibold text-white transition-colors"
             >
-              {saving ? 'Guardando...' : 'Guardar deseo'}
+              {saving ? 'Guardando...' : editingItem ? 'Guardar cambios' : 'Guardar deseo'}
             </button>
           </form>
         </div>

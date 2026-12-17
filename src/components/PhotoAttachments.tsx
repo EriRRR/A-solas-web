@@ -6,6 +6,7 @@ import {
   loadCompressedPhotoLocally,
   type CompressedPhotoResult,
 } from '../lib/imageCompression';
+import { stripPresetTokens } from '../lib/referenceMedia';
 
 interface AttachmentInputProps {
   photos: CompressedPhotoResult[];
@@ -104,15 +105,17 @@ export const PhotoAttachmentInput: React.FC<AttachmentInputProps> = ({
 
 export const LazyPhotoStrip: React.FC<{ fileNames?: string[] }> = ({ fileNames }) => {
   const [resolved, setResolved] = useState<Array<{ name: string; src: string }>>([]);
+  const realFiles = stripPresetTokens(fileNames);
+  const filesKey = realFiles.join('|');
 
   useEffect(() => {
     let active = true;
-    if (!fileNames || fileNames.length === 0) {
+    if (realFiles.length === 0) {
       setResolved([]);
       return;
     }
     Promise.all(
-      fileNames.map(async (name) => {
+      realFiles.map(async (name) => {
         const src = await loadCompressedPhotoLocally(name);
         return src ? { name, src } : null;
       })
@@ -124,9 +127,9 @@ export const LazyPhotoStrip: React.FC<{ fileNames?: string[] }> = ({ fileNames }
     return () => {
       active = false;
     };
-  }, [fileNames]);
+  }, [filesKey]);
 
-  if (!fileNames || fileNames.length === 0) return null;
+  if (realFiles.length === 0) return null;
 
   return (
     <div className="space-y-1.5 pt-1">
@@ -145,7 +148,7 @@ export const LazyPhotoStrip: React.FC<{ fileNames?: string[] }> = ({ fileNames }
         </div>
       ) : (
         <p className="text-[11px] text-[var(--as-subtle)]">
-          {fileNames.length} {fileNames.length === 1 ? 'foto adjunta en el dispositivo origen' : 'fotos adjuntas en el dispositivo origen'}
+          {realFiles.length} {realFiles.length === 1 ? 'foto adjunta en el dispositivo origen' : 'fotos adjuntas en el dispositivo origen'}
         </p>
       )}
     </div>

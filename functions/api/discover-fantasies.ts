@@ -2,6 +2,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 interface CloudflareEnv {
   GEMINI_API_KEY?: string;
+  GOOGLE_API_KEY?: string;
+  API_KEY?: string;
 }
 
 interface PagesFunctionContext {
@@ -31,12 +33,29 @@ const CATEGORY_LABELS: Record<string, string> = {
   ESCAPADAS: 'Escapadas, hoteles boutique, lugares nuevos y espontaneidad',
 };
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+export async function onRequestOptions(): Promise<Response> {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...CORS_HEADERS,
+      'Access-Control-Max-Age': '86400',
     },
   });
 }
@@ -68,16 +87,36 @@ async function verifyFirebaseUser(authHeader: string | null): Promise<{ uid: str
   }
 }
 
+function stripJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 function extractInteractionText(payload: {
   output_text?: string;
   outputs?: Array<{ type?: string; text?: string }>;
+  steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
 }): string {
   if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
-    return payload.output_text.trim();
+    return stripJsonFences(payload.output_text);
   }
   if (Array.isArray(payload.outputs)) {
     const textPart = payload.outputs.find((o) => typeof o?.text === 'string' && o.text.trim());
-    if (textPart?.text) return textPart.text.trim();
+    if (textPart?.text) return stripJsonFences(textPart.text);
+  }
+  if (Array.isArray(payload.steps)) {
+    for (let i = payload.steps.length - 1; i >= 0; i -= 1) {
+      const step = payload.steps[i];
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        const joined = step.content
+          .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text as string)
+          .join('')
+          .trim();
+        if (joined) return stripJsonFences(joined);
+      }
+    }
   }
   return '[]';
 }
@@ -91,10 +130,14 @@ export async function onRequestPost(context: PagesFunctionContext): Promise<Resp
     );
   }
 
-  const apiKey = context.env.GEMINI_API_KEY;
+  const apiKey =
+    context.env.GEMINI_API_KEY || context.env.GOOGLE_API_KEY || context.env.API_KEY || '';
   if (!apiKey) {
     return jsonResponse(
-      { error: 'El servicio de sugerencias con IA no está configurado en este entorno.' },
+      {
+        error:
+          'El servicio de sugerencias con IA no está configurado en este entorno. Agrega GEMINI_API_KEY en Settings > Secrets (AI Studio) o en Variables de entorno de Cloudflare Pages.',
+      },
       503
     );
   }
@@ -174,6 +217,18 @@ export async function onRequestPost(context: PagesFunctionContext): Promise<Resp
     );
 
     if (!geminiResp.ok) {
+      if (geminiResp.status === 400 || geminiResp.status === 403) {
+        return jsonResponse(
+          { error: 'La clave GEMINI_API_KEY no tiene permisos válidos para este entorno.' },
+          403
+        );
+      }
+      if (geminiResp.status === 429) {
+        return jsonResponse(
+          { error: 'Se alcanzó el límite temporal de consultas IA. Intenta en unos minutos.' },
+          429
+        );
+      }
       return jsonResponse(
         { error: 'No pudimos conectar con el curador IA en este momento. Intenta de nuevo.' },
         502
@@ -183,6 +238,7 @@ export async function onRequestPost(context: PagesFunctionContext): Promise<Resp
     const payload = (await geminiResp.json()) as {
       output_text?: string;
       outputs?: Array<{ type?: string; text?: string }>;
+      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
     };
     const rawText = extractInteractionText(payload);
     const parsed = JSON.parse(rawText);

@@ -114,7 +114,7 @@ export const DailyQuestionModal: React.FC<Props> = ({
             <Lock className="w-5 h-5 text-[var(--as-gold)] mx-auto" />
             <p className="text-sm font-semibold">Tu carta está sellada</p>
             <p className="text-xs text-[var(--as-muted)]">
-              Esperando a que {partnerName} responda para revelar ambas respuestas a la vez.
+              Esperando a que tu pareja responda para revelar ambas respuestas a la vez.
             </p>
           </div>
         ) : (
@@ -124,12 +124,44 @@ export const DailyQuestionModal: React.FC<Props> = ({
               <span>Respuestas reveladas</span>
             </div>
             <div className="rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] p-3.5 space-y-1">
-              <p className="text-[11px] font-semibold text-[var(--as-gold)]">{myName}</p>
+              <p className="text-[11px] font-semibold text-[var(--as-gold)]">Mi respuesta</p>
               <p className="text-sm text-[var(--as-text)] leading-relaxed">{myAnswerText}</p>
             </div>
             <div className="rounded-xl border border-[var(--as-crimson)]/50 bg-[var(--as-elevated)] p-3.5 space-y-1">
-              <p className="text-[11px] font-semibold text-[var(--as-crimson-bright)]">{partnerName}</p>
+              <p className="text-[11px] font-semibold text-[var(--as-crimson-bright)]">Pareja</p>
               <p className="text-sm text-[var(--as-text)] leading-relaxed">{partnerAnswerText}</p>
+            </div>
+          </div>
+        )}
+
+        {questions.filter((q) => q.dayKey !== dayKey && q.revealed).length > 0 && (
+          <div className="pt-3 border-t border-[var(--as-border)] space-y-2.5">
+            <p className="text-xs font-medium text-[var(--as-muted)]">Cartas anteriores</p>
+            <div className="space-y-2.5">
+              {questions
+                .filter((q) => q.dayKey !== dayKey && q.revealed)
+                .sort((a, b) => b.dayKey.localeCompare(a.dayKey))
+                .slice(0, 5)
+                .map((q) => {
+                  const mine = myRole === 'PARTNER_ONE' ? q.partnerOneAnswer : q.partnerTwoAnswer;
+                  const theirs = myRole === 'PARTNER_ONE' ? q.partnerTwoAnswer : q.partnerOneAnswer;
+                  return (
+                    <div key={q.id} className="rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] p-3 space-y-1.5">
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--as-gold)]">
+                        <span>{q.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-num">{q.dayKey}</span>
+                      </div>
+                      <p className="text-xs font-semibold text-[var(--as-text)]">{q.questionText}</p>
+                      <p className="text-[11px] text-[var(--as-muted)]">
+                        <strong className="text-[var(--as-text)]">Mi respuesta:</strong> {mine}
+                      </p>
+                      <p className="text-[11px] text-[var(--as-muted)]">
+                        <strong className="text-[var(--as-text)]">Pareja:</strong> {theirs}
+                      </p>
+                    </div>
+                  );
+                })}
             </div>
           </div>
         )}

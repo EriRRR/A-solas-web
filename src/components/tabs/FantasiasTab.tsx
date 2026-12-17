@@ -6,6 +6,7 @@ import {
   Flame,
   Gift,
   Heart,
+  Lock,
   Plus,
   Sparkles,
   ThumbsDown,
@@ -19,6 +20,7 @@ import {
   addCoupon,
   addFantasy,
   addFavoriteFantasy,
+  addPrivateFantasy,
   deleteSubcollectionDoc,
   updateFantasy,
   upsertPoseStatus,
@@ -32,12 +34,16 @@ import type {
   FavoriteFantasy,
   PosePreference,
   PoseStatus,
+  PrivateFantasy,
 } from '../../types/asolas';
 import { PoseIllustration } from '../PoseIllustration';
 import type { CompressedPhotoResult } from '../../lib/imageCompression';
+import { mergePhotoAndPreset, stripPresetTokens } from '../../lib/referenceMedia';
 import { LazyPhotoStrip, PhotoAttachmentInput } from '../PhotoAttachments';
+import { PrivateFantasiesPanel } from '../PrivateFantasiesPanel';
+import { ReferenceBanner, ReferenceVisualPicker } from '../ReferenceVisual';
 
-export type FantasySubTab = 'vuestras' | 'poses' | 'favoritas' | 'descubrir';
+export type FantasySubTab = 'privadas' | 'compartidas' | 'poses' | 'favoritas' | 'descubrir';
 
 interface Props {
   coupleId: string;
@@ -46,6 +52,7 @@ interface Props {
   partnerName: string;
   activeSubTab: FantasySubTab;
   onChangeSubTab: (t: FantasySubTab) => void;
+  privateFantasies: PrivateFantasy[];
   fantasies: Fantasy[];
   poseStatuses: PoseStatus[];
   favorites: FavoriteFantasy[];
@@ -75,21 +82,23 @@ export const FantasiasTab: React.FC<Props> = ({
   coupleId,
   uid,
   myRole,
-  partnerName,
   activeSubTab,
   onChangeSubTab,
+  privateFantasies,
   fantasies,
   poseStatuses,
   favorites,
 }) => {
-  // Vuestras state
+  // Compartidas state
   const [showAddFantasy, setShowAddFantasy] = useState(false);
   const [fTitle, setFTitle] = useState('');
   const [fScenario, setFScenario] = useState('');
   const [fMood, setFMood] = useState<FantasyMood>('APASIONADA');
   const [fSecret, setFSecret] = useState(true);
+  const [fPresetKey, setFPresetKey] = useState<string | null>(null);
   const [fPhotos, setFPhotos] = useState<CompressedPhotoResult[]>([]);
   const [savingFantasy, setSavingFantasy] = useState(false);
+  const [archivedPrivateIds, setArchivedPrivateIds] = useState<Record<string, boolean>>({});
 
   // Poses state
   const [poseFilter, setPoseFilter] = useState<'ALL' | PoseCategory>('ALL');
@@ -99,6 +108,16 @@ export const FantasiasTab: React.FC<Props> = ({
   // Favoritas state
   const [favCategory, setFavCategory] = useState<FavoriteCategory>('ALL');
   const [couponCreatedForId, setCouponCreatedForId] = useState<string | null>(null);
+  const [showAddFavorite, setShowAddFavorite] = useState(false);
+  const [favTitle, setFavTitle] = useState('');
+  const [favFormCategory, setFavFormCategory] = useState<FavoriteCategory>('ROMANTICA');
+  const [favIntensity, setFavIntensity] = useState<'Suave' | 'Media' | 'Intensa'>('Media');
+  const [favDescription, setFavDescription] = useState('');
+  const [favHowToTry, setFavHowToTry] = useState('');
+  const [favVisualCue, setFavVisualCue] = useState('');
+  const [favPresetKey, setFavPresetKey] = useState<string | null>(null);
+  const [favPhotos, setFavPhotos] = useState<CompressedPhotoResult[]>([]);
+  const [savingFavorite, setSavingFavorite] = useState(false);
 
   // Descubrir IA state
   const [aiCategory, setAiCategory] = useState<FavoriteCategory>('ALL');
@@ -125,6 +144,26 @@ export const FantasiasTab: React.FC<Props> = ({
     return favorites.filter((f) => f.category === favCategory);
   }, [favorites, favCategory]);
 
+  const sharedTitles = useMemo(
+    () => new Set(fantasies.map((f) => f.title.trim().toLowerCase())),
+    [fantasies]
+  );
+
+  const privateTitles = useMemo(
+    () => new Set(privateFantasies.map((pf) => pf.title.trim().toLowerCase())),
+    [privateFantasies]
+  );
+
+  const handleSaveSharedToPrivate = async (fantasy: Fantasy) => {
+    await addPrivateFantasy(uid, {
+      title: fantasy.title,
+      scenario: fantasy.scenario || '',
+      mood: fantasy.mood,
+      photoFileNames: fantasy.photoFileNames || [],
+    });
+    setArchivedPrivateIds((prev) => ({ ...prev, [fantasy.id]: true }));
+  };
+
   const handleCreateFantasy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fTitle.trim()) return;
@@ -138,10 +177,15 @@ export const FantasiasTab: React.FC<Props> = ({
         partnerTwoInterest: myRole === 'PARTNER_TWO' ? 'YES' : 'PENDING',
         secretMode: fSecret,
         matched: false,
-        photoFileNames: fPhotos.map((p) => p.fileName),
+        photoFileNames: mergePhotoAndPreset(
+          fPhotos.map((p) => p.fileName),
+          fPresetKey,
+          4
+        ),
       });
       setFTitle('');
       setFScenario('');
+      setFPresetKey(null);
       setFPhotos([]);
       setShowAddFantasy(false);
     } finally {
@@ -183,7 +227,12 @@ export const FantasiasTab: React.FC<Props> = ({
     e.preventDefault();
     setAiError(null);
     setAiLoading(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
     try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
       const idToken = await auth.currentUser?.getIdToken();
       if (!idToken) {
         throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
@@ -194,6 +243,7 @@ export const FantasiasTab: React.FC<Props> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           category: aiCategory,
           intensity: aiIntensity,
@@ -201,14 +251,34 @@ export const FantasiasTab: React.FC<Props> = ({
           existingTitles: favorites.map((f) => f.title),
         }),
       });
-      const data = (await resp.json()) as { items?: DiscoveredIdea[]; error?: string };
+
+      const rawText = await resp.text();
+      let data: { items?: DiscoveredIdea[]; error?: string } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          data = {};
+        }
+      }
+
       if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 405) {
+          throw new Error(
+            'El servicio de sugerencias con IA no está disponible en este servidor o dominio.'
+          );
+        }
         throw new Error(data.error || 'No pudimos generar ideas ahora.');
       }
-      setAiResults(data.items || []);
+      setAiResults(Array.isArray(data.items) ? data.items : []);
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Error consultando al curador IA.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setAiError('La consulta tardó demasiado. Comprueba tu conexión e inténtalo de nuevo.');
+      } else {
+        setAiError(err instanceof Error ? err.message : 'Error consultando al curador IA.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setAiLoading(false);
     }
   };
@@ -224,6 +294,36 @@ export const FantasiasTab: React.FC<Props> = ({
       photoFileNames: [],
     });
     setSavedTitles((prev) => ({ ...prev, [idea.title]: true }));
+  };
+
+  const handleCreateFavorite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!favTitle.trim() || !favDescription.trim()) return;
+    setSavingFavorite(true);
+    try {
+      await addFavoriteFantasy(coupleId, uid, {
+        title: favTitle,
+        category: favFormCategory === 'ALL' ? 'ROMANTICA' : favFormCategory,
+        intensity: favIntensity,
+        description: favDescription,
+        howToTry: favHowToTry,
+        visualCue: favVisualCue,
+        photoFileNames: mergePhotoAndPreset(
+          favPhotos.map((p) => p.fileName),
+          favPresetKey,
+          4
+        ),
+      });
+      setFavTitle('');
+      setFavDescription('');
+      setFavHowToTry('');
+      setFavVisualCue('');
+      setFavPresetKey(null);
+      setFavPhotos([]);
+      setShowAddFavorite(false);
+    } finally {
+      setSavingFavorite(false);
+    }
   };
 
   const handleCreateCouponFromFav = async (fav: FavoriteFantasy) => {
@@ -245,17 +345,18 @@ export const FantasiasTab: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       {/* Sub-navigation */}
-      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)]">
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)]">
         {[
-          { id: 'vuestras', label: 'Vuestras' },
+          { id: 'privadas', label: 'Privadas' },
+          { id: 'compartidas', label: 'Compartidas' },
           { id: 'poses', label: 'Poses' },
           { id: 'favoritas', label: 'Favoritas' },
-          { id: 'descubrir', label: 'Descubrir IA' },
+          { id: 'descubrir', label: 'Descubrir' },
         ].map((tab) => (
           <button
             key={tab.id}
             onClick={() => onChangeSubTab(tab.id as FantasySubTab)}
-            className={`min-h-[40px] rounded-lg px-2 text-xs font-semibold whitespace-nowrap truncate transition-colors ${
+            className={`min-h-[40px] rounded-lg px-3 sm:px-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
               activeSubTab === tab.id
                 ? 'bg-[var(--as-crimson)] text-white'
                 : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
@@ -266,8 +367,19 @@ export const FantasiasTab: React.FC<Props> = ({
         ))}
       </div>
 
-      {/* 1. VUESTRAS */}
-      {activeSubTab === 'vuestras' && (
+      {/* 0. PRIVADAS */}
+      {activeSubTab === 'privadas' && (
+        <PrivateFantasiesPanel
+          uid={uid}
+          privateFantasies={privateFantasies}
+          coupleId={coupleId}
+          myRole={myRole}
+          sharedTitles={sharedTitles}
+        />
+      )}
+
+      {/* 1. COMPARTIDAS */}
+      {activeSubTab === 'compartidas' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -287,7 +399,7 @@ export const FantasiasTab: React.FC<Props> = ({
 
           {fantasies.length === 0 ? (
             <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-2">
-              <p className="font-display text-xl">Vuestro baúl secreto está vacío</p>
+              <p className="font-display text-xl">El baúl secreto está vacío</p>
               <p className="text-xs text-[var(--as-muted)]">
                 Propón una fantasía o activa el modo secreto para descubrir coincidencias sin presión.
               </p>
@@ -329,7 +441,7 @@ export const FantasiasTab: React.FC<Props> = ({
                       <button
                         onClick={() => deleteSubcollectionDoc(coupleId, 'fantasies', f.id)}
                         aria-label="Eliminar fantasía"
-                        className="p-2 text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
+                        className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)] shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -339,24 +451,59 @@ export const FantasiasTab: React.FC<Props> = ({
                       <div className="rounded-xl bg-[var(--as-elevated)] border border-[var(--as-border)] p-3 flex items-center gap-2.5 text-xs text-[var(--as-muted)]">
                         <EyeOff className="w-4 h-4 text-[var(--as-gold)] shrink-0" />
                         <span>
-                          {partnerName} propuso una fantasía en modo secreto. Si respondes &ldquo;Me atrae&rdquo;, se revelará si ambos coinciden.
+                          Tu pareja propuso una fantasía en modo secreto. Si respondes &ldquo;Me atrae&rdquo;, se revelará si ambos coinciden.
                         </span>
                       </div>
                     ) : (
                       <>
+                        <ReferenceBanner
+                          title={f.title}
+                          details={f.scenario}
+                          category={f.mood}
+                          photoFileNames={f.photoFileNames}
+                        />
                         {f.scenario && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{f.scenario}</p>}
-                        <LazyPhotoStrip fileNames={f.photoFileNames} />
+                        {stripPresetTokens(f.photoFileNames).length > 1 && (
+                          <LazyPhotoStrip fileNames={stripPresetTokens(f.photoFileNames).slice(1)} />
+                        )}
                       </>
                     )}
 
-                    <div className="pt-2 border-t border-[var(--as-border)]/70 flex items-center justify-between gap-2">
-                      <span className="text-xs text-[var(--as-subtle)]">
-                        {f.secretMode && !f.matched
-                          ? `${partnerName}: oculto hasta coincidir`
-                          : `${partnerName}: ${partnerInterest === 'YES' ? 'Sí' : partnerInterest === 'NO' ? 'No por ahora' : 'Pendiente'}`}
-                      </span>
+                    <div className="pt-2 border-t border-[var(--as-border)]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="space-y-0.5 text-xs text-[var(--as-subtle)]">
+                        <p>
+                          Pareja:{' '}
+                          {f.secretMode && !f.matched
+                            ? 'oculto hasta coincidir'
+                            : partnerInterest === 'YES'
+                              ? 'Sí'
+                              : partnerInterest === 'NO'
+                                ? 'No por ahora'
+                                : 'Pendiente'}
+                        </p>
+                        <p>
+                          Mi voto:{' '}
+                          <span className="text-[var(--as-text)]">
+                            {myInterest === 'YES' ? 'Me atrae' : myInterest === 'NO' ? 'Paso' : 'Pendiente'}
+                          </span>
+                        </p>
+                      </div>
 
                       <div className="flex items-center gap-1.5">
+                        {isCreator &&
+                          !archivedPrivateIds[f.id] &&
+                          !privateTitles.has(f.title.trim().toLowerCase()) && (
+                            <button
+                              type="button"
+                              onClick={() => handleSaveSharedToPrivate(f)}
+                              title="Conservar copia en mis fantasías privadas"
+                              aria-label="Guardar copia en fantasías privadas"
+                              className="min-h-[38px] px-2.5 rounded-lg text-xs font-medium border border-[var(--as-border)] text-[var(--as-gold)] hover:border-[var(--as-gold)] flex items-center gap-1 whitespace-nowrap transition-colors"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Guardar privada</span>
+                            </button>
+                          )}
                         <button
                           onClick={() => handleVoteFantasy(f, 'YES')}
                           className={`min-h-[38px] px-3 rounded-lg text-xs font-medium border transition-colors ${
@@ -462,6 +609,20 @@ export const FantasiasTab: React.FC<Props> = ({
                         <Check className="w-3.5 h-3.5" />
                         <span>{done ? 'Realizada' : 'Marcar hecha'}</span>
                       </button>
+                      {done && (
+                        <button
+                          onClick={() =>
+                            handleUpdatePose(pose.id, {
+                              doneCount: doneCount + 1,
+                            })
+                          }
+                          aria-label="Sumar otra vez"
+                          title="Registrar una vez más"
+                          className="min-w-[40px] min-h-[38px] px-2 rounded-lg border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-mono-num font-semibold text-[var(--as-gold)] hover:border-[var(--as-gold)] transition-colors"
+                        >
+                          +1
+                        </button>
+                      )}
                       <button
                         onClick={() =>
                           handleUpdatePose(pose.id, {
@@ -536,6 +697,22 @@ export const FantasiasTab: React.FC<Props> = ({
       {/* 3. FAVORITAS */}
       {activeSubTab === 'favoritas' && (
         <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-2xl font-semibold">Fantasías favoritas</h2>
+              <p className="text-xs text-[var(--as-muted)]">
+                Guarda ideas propias o del curador IA y conviértelas en cupones para pareja.
+              </p>
+            </div>
+            <button
+              onClick={() => setShowAddFavorite(true)}
+              className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Añadir</span>
+            </button>
+          </div>
+
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
             {FAVORITE_CATEGORIES.map((c) => (
               <button
@@ -556,15 +733,24 @@ export const FantasiasTab: React.FC<Props> = ({
             <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-3">
               <p className="font-display text-xl">Aún no hay favoritas guardadas</p>
               <p className="text-xs text-[var(--as-muted)]">
-                Explora &ldquo;Descubrir IA&rdquo; para guardar experiencias curadas y convertirlas en cupones.
+                Añade una favorita manual o explora &ldquo;Descubrir IA&rdquo; para guardar experiencias y convertirlas en cupones.
               </p>
-              <button
-                onClick={() => onChangeSubTab('descubrir')}
-                className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] px-4 py-2 text-xs font-semibold text-white inline-flex items-center gap-2"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Ir a Descubrir IA</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  onClick={() => setShowAddFavorite(true)}
+                  className="min-h-[42px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-4 py-2 text-xs font-semibold text-[var(--as-text)] inline-flex items-center gap-2"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Añadir favorita</span>
+                </button>
+                <button
+                  onClick={() => onChangeSubTab('descubrir')}
+                  className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] px-4 py-2 text-xs font-semibold text-white inline-flex items-center gap-2"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Ir a Descubrir IA</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -573,7 +759,13 @@ export const FantasiasTab: React.FC<Props> = ({
                   key={fav.id}
                   className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-4 flex flex-col justify-between gap-3"
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    <ReferenceBanner
+                      title={fav.title}
+                      details={`${fav.description} ${fav.visualCue || ''}`}
+                      category={fav.category}
+                      photoFileNames={fav.photoFileNames}
+                    />
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
@@ -590,7 +782,7 @@ export const FantasiasTab: React.FC<Props> = ({
                       <button
                         onClick={() => deleteSubcollectionDoc(coupleId, 'favoriteFantasies', fav.id)}
                         aria-label="Eliminar favorita"
-                        className="p-2 text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
+                        className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)] shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -604,7 +796,9 @@ export const FantasiasTab: React.FC<Props> = ({
                     {fav.visualCue && (
                       <p className="text-[11px] text-[var(--as-subtle)]">Ambiente: {fav.visualCue}</p>
                     )}
-                    <LazyPhotoStrip fileNames={fav.photoFileNames} />
+                    {stripPresetTokens(fav.photoFileNames).length > 1 && (
+                      <LazyPhotoStrip fileNames={stripPresetTokens(fav.photoFileNames).slice(1)} />
+                    )}
                   </div>
 
                   <button
@@ -615,7 +809,7 @@ export const FantasiasTab: React.FC<Props> = ({
                     <span>
                       {couponCreatedForId === fav.id
                         ? 'Cupón enviado a Planes'
-                        : `Regalar como cupón a ${partnerName}`}
+                        : 'Regalar como cupón a pareja'}
                     </span>
                   </button>
                 </article>
@@ -741,10 +935,15 @@ export const FantasiasTab: React.FC<Props> = ({
 
       {/* Modal Add Fantasy */}
       {showAddFantasy && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddFantasy(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
             onSubmit={handleCreateFantasy}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-semibold">Nueva fantasía</h3>
@@ -810,6 +1009,15 @@ export const FantasiasTab: React.FC<Props> = ({
               />
             </label>
 
+            <ReferenceVisualPicker
+              title={fTitle}
+              details={fScenario}
+              category={fMood}
+              selectedPresetKey={fPresetKey}
+              onSelectPresetKey={setFPresetKey}
+              newPhotos={fPhotos}
+            />
+
             <PhotoAttachmentInput photos={fPhotos} onChange={setFPhotos} maxPhotos={4} />
 
             <button
@@ -818,6 +1026,130 @@ export const FantasiasTab: React.FC<Props> = ({
               className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] text-sm font-semibold text-white"
             >
               {savingFantasy ? 'Guardando...' : 'Guardar fantasía'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Add Favorite */}
+      {showAddFavorite && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddFavorite(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <form
+            onSubmit={handleCreateFavorite}
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-semibold">Nueva favorita</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddFavorite(false)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Título</label>
+              <input
+                type="text"
+                required
+                maxLength={140}
+                value={favTitle}
+                onChange={(e) => setFavTitle(e.target.value)}
+                placeholder="Ej. Masaje sensorial a media luz"
+                className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 text-sm text-[var(--as-text)]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs text-[var(--as-muted)]">Categoría</label>
+                <select
+                  value={favFormCategory}
+                  onChange={(e) => setFavFormCategory(e.target.value as FavoriteCategory)}
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)]"
+                >
+                  {FAVORITE_CATEGORIES.filter((c) => c.id !== 'ALL').map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs text-[var(--as-muted)]">Intensidad</label>
+                <select
+                  value={favIntensity}
+                  onChange={(e) => setFavIntensity(e.target.value as 'Suave' | 'Media' | 'Intensa')}
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)]"
+                >
+                  <option value="Suave">Suave</option>
+                  <option value="Media">Media</option>
+                  <option value="Intensa">Intensa</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Descripción</label>
+              <textarea
+                rows={3}
+                required
+                maxLength={1000}
+                value={favDescription}
+                onChange={(e) => setFavDescription(e.target.value)}
+                placeholder="Qué es y por qué quieren guardarla..."
+                className="w-full rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] p-3 text-sm text-[var(--as-text)]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Cómo probarlo (opcional)</label>
+              <textarea
+                rows={2}
+                maxLength={1000}
+                value={favHowToTry}
+                onChange={(e) => setFavHowToTry(e.target.value)}
+                placeholder="Pasos suaves o preparación..."
+                className="w-full rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] p-3 text-sm text-[var(--as-text)]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Ambiente (opcional)</label>
+              <input
+                type="text"
+                maxLength={240}
+                value={favVisualCue}
+                onChange={(e) => setFavVisualCue(e.target.value)}
+                placeholder="Velas, música lenta, aceite tibio..."
+                className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 text-sm text-[var(--as-text)]"
+              />
+            </div>
+
+            <ReferenceVisualPicker
+              title={favTitle}
+              details={`${favDescription} ${favVisualCue}`}
+              category={favFormCategory}
+              selectedPresetKey={favPresetKey}
+              onSelectPresetKey={setFavPresetKey}
+              newPhotos={favPhotos}
+            />
+
+            <PhotoAttachmentInput photos={favPhotos} onChange={setFavPhotos} maxPhotos={4} />
+
+            <button
+              type="submit"
+              disabled={savingFavorite}
+              className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] text-sm font-semibold text-white"
+            >
+              {savingFavorite ? 'Guardando...' : 'Guardar en favoritas'}
             </button>
           </form>
         </div>

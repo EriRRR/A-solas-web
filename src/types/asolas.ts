@@ -6,6 +6,7 @@ export interface UserProfile {
   activeCoupleId: string;
   roleInCouple: CoupleRole;
   displayName: string;
+  ownCoupleId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -88,6 +89,7 @@ export interface ActivityLog {
   rating: number;
   initiatedBy: InitiatorRole;
   occurredAtMillis: number;
+  accessories?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -106,6 +108,17 @@ export interface Fantasy {
   partnerTwoInterest: FantasyInterest;
   secretMode: boolean;
   matched: boolean;
+  photoFileNames?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PrivateFantasy {
+  id: string;
+  userId: string;
+  title: string;
+  scenario?: string;
+  mood: FantasyMood;
   photoFileNames?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;

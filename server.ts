@@ -17,10 +17,43 @@ const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) 
   projectId: string;
 };
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getGeminiApiKey(): string {
+  return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.API_KEY || '';
+}
+
+function stripJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function extractInteractionText(interaction: {
+  output_text?: string;
+  outputs?: Array<{ type?: string; text?: string }>;
+  steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+}): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return stripJsonFences(interaction.output_text);
+  }
+  if (Array.isArray(interaction.outputs)) {
+    const textPart = interaction.outputs.find((o) => typeof o?.text === 'string' && o.text.trim());
+    if (textPart?.text) return stripJsonFences(textPart.text);
+  }
+  if (Array.isArray(interaction.steps)) {
+    for (let i = interaction.steps.length - 1; i >= 0; i -= 1) {
+      const step = interaction.steps[i];
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        const joined = step.content
+          .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text as string)
+          .join('')
+          .trim();
+        if (joined) return stripJsonFences(joined);
+      }
+    }
+  }
+  return '[]';
+}
 
 async function verifyFirebaseUser(authHeader: string | undefined): Promise<{ uid: string; email?: string } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -53,23 +86,48 @@ const VALID_CATEGORIES = ['ALL', 'BDSM', 'ROMANTICA', 'SENSORIAL', 'ROL', 'TANTR
 
 async function startServer() {
   const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
   app.use(express.json({ limit: '256kb' }));
 
+  app.options('/api/*', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    res.status(204).end();
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, app: 'A Solas' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, app: 'A Solas', aiConfigured: Boolean(getGeminiApiKey()) });
   });
 
   app.post('/api/discover-fantasies', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
     const user = await verifyFirebaseUser(req.headers.authorization);
     if (!user) {
       res.status(401).json({ error: 'Debes iniciar sesión con Google para descubrir ideas personalizadas.' });
       return;
     }
 
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'El servicio de sugerencias con IA no está configurado en este entorno.' });
+    const geminiKey = getGeminiApiKey();
+    if (!geminiKey) {
+      res.status(503).json({
+        error:
+          'El servicio de sugerencias con IA no está configurado en este entorno. Configura GEMINI_API_KEY en Settings > Secrets o en las variables del servidor.',
+      });
       return;
     }
+
+    const ai = new GoogleGenAI({
+      apiKey: geminiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
 
     const rawCategory = typeof req.body?.category === 'string' ? req.body.category.toUpperCase() : 'ALL';
     const category = VALID_CATEGORIES.includes(rawCategory as (typeof VALID_CATEGORIES)[number]) ? rawCategory : 'ALL';
@@ -132,12 +190,26 @@ async function startServer() {
         },
       });
 
-      const raw = interaction.output_text?.trim() || '[]';
+      const raw = extractInteractionText(
+        interaction as {
+          output_text?: string;
+          outputs?: Array<{ type?: string; text?: string }>;
+          steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+        }
+      );
       const parsed = JSON.parse(raw);
       res.json({ items: Array.isArray(parsed) ? parsed : [] });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error generando sugerencias con IA';
       console.error('Gemini discover error:', msg);
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+        res.status(403).json({ error: 'La clave de Gemini no tiene permisos válidos en este entorno. Revisa Settings > Secrets.' });
+        return;
+      }
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        res.status(429).json({ error: 'Se alcanzó el límite temporal de consultas IA. Intenta de nuevo en unos minutos.' });
+        return;
+      }
       res.status(502).json({ error: 'No pudimos conectar con el curador IA en este momento. Intenta de nuevo.' });
     }
   });

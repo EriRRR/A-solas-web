@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   CalendarHeart,
@@ -19,7 +19,13 @@ import { getTodayKey } from './data/dailyQuestionsDeck';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { auth, db, resolveRedirectSignIn } from './lib/firebase';
 import { OperationType, handleFirestoreError } from './lib/firestoreError';
-import { ensureUserProfile, type PairingResult } from './services/coupleService';
+import {
+  ensureUserProfile,
+  rememberOwnCoupleSpace,
+  unlinkCoupleSpace,
+  type PairingResult,
+} from './services/coupleService';
+import { discoverAndRecoverBestSpace, recordKnownCoupleId } from './services/recoveryService';
 import type {
   ActiveRole,
   ActivityLog,
@@ -36,6 +42,7 @@ import type {
   PanicModeType,
   PlaylistTrack,
   PoseStatus,
+  PrivateFantasy,
   ThemeAppearance,
   UserProfile,
   WishlistItem,
@@ -115,6 +122,7 @@ export default function App() {
   const [couple, setCouple] = useState<CoupleSpace | null>(null);
   const [coupleResolvedId, setCoupleResolvedId] = useState<string | null>(null);
   const [isPairingBusy, setIsPairingBusy] = useState(false);
+  const [isUnlinking, setIsUnlinking] = useState(false);
 
   // Live subcollections
   const [wishlistItems, setWishlistItems] = useState<WishlistItem[]>([]);
@@ -129,6 +137,10 @@ export default function App() {
   const [flashMessages, setFlashMessages] = useState<FlashMessage[]>([]);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
   const [intimateSignals, setIntimateSignals] = useState<IntimateSignal[]>([]);
+  const [privateFantasies, setPrivateFantasies] = useState<PrivateFantasy[]>([]);
+  const rememberedOwnCoupleRef = useRef<string | null>(null);
+  const autoRecoveryDoneRef = useRef(false);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
   // UI, tab transition & lazy subscription states
   const [activeTab, setActiveTab] = useState<MainTab>('lista');
@@ -144,7 +156,7 @@ export default function App() {
   });
   const [openedPlaylist, setOpenedPlaylist] = useState(false);
 
-  const [fantasySubTab, setFantasySubTab] = useState<FantasySubTab>('vuestras');
+  const [fantasySubTab, setFantasySubTab] = useState<FantasySubTab>('compartidas');
   const [planesSubTab, setPlanesSubTab] = useState<PlanesSubTab>('propuestas');
 
   const [showSignalsModal, setShowSignalsModal] = useState(false);
@@ -318,9 +330,96 @@ export default function App() {
     );
   }, [couple, uid, activeCoupleId]);
 
+  // Personal private fantasies live listener (persists across solo, paired, and unlinked states)
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setPrivateFantasies([]);
+      return;
+    }
+    const subPath = `users/${uid}/privateFantasies`;
+    const q = query(
+      collection(db, 'users', uid, 'privateFantasies'),
+      where('userId', '==', uid),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setPrivateFantasies(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PrivateFantasy));
+      },
+      (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setPrivateFantasies([]);
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, subPath);
+      }
+    );
+    return unsub;
+  }, [authReady, uid]);
+
+  // Ensure existing owner couples are remembered in ownCoupleId & local cache so nothing is ever lost
+  useEffect(() => {
+    if (!authReady || !uid || !couple || !profile) return;
+    recordKnownCoupleId(uid, couple.id);
+    const isOwner = couple.ownerUid === uid || couple.partnerOneUid === uid;
+    if (!isOwner) return;
+    if (profile.ownCoupleId === couple.id) return;
+    if (rememberedOwnCoupleRef.current === couple.id) return;
+    rememberedOwnCoupleRef.current = couple.id;
+    rememberOwnCoupleSpace(uid, couple.id);
+  }, [authReady, uid, couple, profile]);
+
+  // Automatic recovery if user lost access to an orphaned space on an earlier unlink
+  useEffect(() => {
+    if (
+      !authReady ||
+      !uid ||
+      !profile ||
+      activeCoupleId ||
+      profile.ownCoupleId ||
+      isPairingBusy ||
+      isUnlinking ||
+      autoRecoveryDoneRef.current
+    ) {
+      return;
+    }
+    autoRecoveryDoneRef.current = true;
+    let cancelled = false;
+    (async () => {
+      try {
+        const outcome = await discoverAndRecoverBestSpace(
+          uid,
+          profile.displayName || user?.displayName || 'Mi Amor',
+          { minItemsRequired: 1 }
+        );
+        if (!cancelled && outcome.recovered && outcome.pairing) {
+          const recovered = outcome.pairing;
+          setProfile((prev) => ({
+            userId: uid,
+            activeCoupleId: recovered.coupleId,
+            roleInCouple: recovered.role,
+            displayName: recovered.displayName,
+            ownCoupleId: recovered.role === 'PARTNER_ONE' ? recovered.coupleId : prev?.ownCoupleId,
+          }));
+          setCouple(recovered.couple);
+          setCoupleResolvedId(recovered.coupleId);
+          setRecoveryNotice(
+            `Recuperamos automáticamente tu espacio anterior con ${outcome.itemCount} elementos guardados.`
+          );
+        }
+      } catch {
+        // Silent fallback to normal PairingScreen
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, profile, activeCoupleId, isPairingBusy, isUnlinking, user?.displayName]);
+
   // Verified + Lazy-loaded subcollection listeners (data stays cached locally via Firestore persistentLocalCache)
   useEffect(() => {
-    if (!authReady || !uid || !activeCoupleId || !isCoupleMemberClient) {
+    if (!authReady || !uid || !activeCoupleId || !isCoupleMemberClient || isUnlinking) {
       return;
     }
 
@@ -339,7 +438,13 @@ export default function App() {
           (snap) => {
             setter(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T));
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, subPath)
+          (err) => {
+            if ((err as { code?: string })?.code === 'permission-denied') {
+              setter([]);
+              return;
+            }
+            handleFirestoreError(err, OperationType.LIST, subPath);
+          }
         )
       );
     };
@@ -378,12 +483,59 @@ export default function App() {
     uid,
     activeCoupleId,
     isCoupleMemberClient,
+    isUnlinking,
     visitedTabs.fantasias,
     visitedTabs.planes,
     visitedTabs.historial,
     visitedTabs.config,
     openedPlaylist,
   ]);
+
+  const handleUnlinkCouple = useCallback(async () => {
+    if (!couple || !uid) return;
+    autoRecoveryDoneRef.current = true;
+    setIsUnlinking(true);
+    try {
+      await unlinkCoupleSpace(couple, uid);
+      setCouple(null);
+      setCoupleResolvedId(null);
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeCoupleId: '',
+              roleInCouple: 'NONE',
+              ownCoupleId:
+                couple.ownerUid === uid || couple.partnerOneUid === uid ? couple.id : prev.ownCoupleId,
+            }
+          : prev
+      );
+      setWishlistItems([]);
+      setNextTimePosts([]);
+      setActivityLogs([]);
+      setFantasies([]);
+      setFavoriteFantasies([]);
+      setAgreements([]);
+      setPoseStatuses([]);
+      setCoupons([]);
+      setDailyQuestions([]);
+      setFlashMessages([]);
+      setPlaylistTracks([]);
+      setIntimateSignals([]);
+      setVisitedTabs({
+        lista: true,
+        fantasias: false,
+        planes: false,
+        historial: false,
+        config: false,
+      });
+      setOpenedPlaylist(false);
+      setActiveTab('lista');
+      prevTabIndexRef.current = 0;
+    } finally {
+      setIsUnlinking(false);
+    }
+  }, [couple, uid]);
 
   const myRole: ActiveRole = useMemo(() => {
     if (!couple || !uid) return 'PARTNER_ONE';
@@ -465,15 +617,19 @@ export default function App() {
         <PairingScreen
           uid={user.uid}
           defaultName={profile?.displayName || user.displayName || ''}
+          ownCoupleId={profile?.ownCoupleId}
+          privateFantasies={privateFantasies}
           onPairingStart={() => setIsPairingBusy(true)}
           onPairingEnd={() => setIsPairingBusy(false)}
           onPaired={(result: PairingResult) => {
-            setProfile({
+            setProfile((prev) => ({
               userId: user.uid,
               activeCoupleId: result.coupleId,
               roleInCouple: result.role,
               displayName: result.displayName,
-            });
+              ownCoupleId:
+                result.role === 'PARTNER_ONE' ? result.coupleId : prev?.ownCoupleId,
+            }));
             setCouple(result.couple);
             setCoupleResolvedId(result.coupleId);
           }}
@@ -550,6 +706,19 @@ export default function App() {
           </div>
         )}
 
+        {recoveryNotice && (
+          <div className="mb-4 rounded-xl border border-[var(--as-gold)]/60 bg-[var(--as-card)] px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[var(--as-gold)]">
+            <span>{recoveryNotice}</span>
+            <button
+              type="button"
+              onClick={() => setRecoveryNotice(null)}
+              className="text-[var(--as-text)] font-medium shrink-0"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
         <SignalBanner
           coupleId={couple.id}
           myRole={myRole}
@@ -606,6 +775,7 @@ export default function App() {
                   partnerName={partnerName}
                   activeSubTab={fantasySubTab}
                   onChangeSubTab={setFantasySubTab}
+                  privateFantasies={privateFantasies}
                   fantasies={fantasies}
                   poseStatuses={poseStatuses}
                   favorites={favoriteFantasies}
@@ -652,6 +822,22 @@ export default function App() {
                   panicMode={panicMode}
                   onChangePanicMode={handleChangePanicMode}
                   onTriggerPanic={() => setIsPanicActive(true)}
+                  onUnlinkCouple={handleUnlinkCouple}
+                  onRecoveredSpace={(result, itemCount) => {
+                    setProfile((prev) => ({
+                      userId: user.uid,
+                      activeCoupleId: result.coupleId,
+                      roleInCouple: result.role,
+                      displayName: result.displayName,
+                      ownCoupleId:
+                        result.role === 'PARTNER_ONE' ? result.coupleId : prev?.ownCoupleId,
+                    }));
+                    setCouple(result.couple);
+                    setCoupleResolvedId(result.coupleId);
+                    setRecoveryNotice(
+                      `Espacio recuperado con ${itemCount} elementos guardados y respaldado en Privadas.`
+                    );
+                  }}
                 />
               )}
             </Suspense>
@@ -747,6 +933,8 @@ export default function App() {
             uid={user.uid}
             myRole={myRole}
             wishlistItems={wishlistItems}
+            poseStatuses={poseStatuses}
+            favorites={favoriteFantasies}
             onClose={() => setShowRouletteModal(false)}
           />
         )}

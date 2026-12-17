@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { PanicModeType } from '../types/asolas';
 
 interface Props {
@@ -14,6 +14,17 @@ export const PanicScreen: React.FC<Props> = ({ mode, onExit }) => {
   const [notesText, setNotesText] = useState(
     'Lista de compras\n- Leche de almendra\n- Café en grano\n- Fruta fresca\n- Aceite de oliva\n\nPendientes semana\n- Revisar factura de luz\n- Llamar al taller el jueves'
   );
+  const lastTapRef = useRef<number>(0);
+
+  const handleSecretTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 380) {
+      lastTapRef.current = 0;
+      onExit();
+      return;
+    }
+    lastTapRef.current = now;
+  };
 
   const pressDigit = (d: string) => {
     if (fresh) {
@@ -61,9 +72,10 @@ export const PanicScreen: React.FC<Props> = ({ mode, onExit }) => {
       <div className="min-h-[100dvh] pt-safe pb-safe bg-[#FBF9F5] text-[#1C1B18] flex flex-col">
         <header className="px-5 py-3.5 border-b border-[#E7E2D8] flex items-center justify-between">
           <button
-            onDoubleClick={onExit}
+            type="button"
+            onClick={handleSecretTap}
             title="Doble toque para volver"
-            className="text-sm font-semibold text-[#A17816] min-h-[44px] flex items-center"
+            className="text-sm font-semibold text-[#A17816] min-h-[44px] px-2 flex items-center select-none"
           >
             Notas
           </button>
@@ -90,13 +102,14 @@ export const PanicScreen: React.FC<Props> = ({ mode, onExit }) => {
   return (
     <div className="min-h-[100dvh] pt-safe pb-safe bg-black text-white flex flex-col justify-end p-5">
       <div className="w-full max-w-sm mx-auto space-y-4">
-        <div
-          onDoubleClick={onExit}
-          className="text-right px-3 py-4 text-5xl font-light tracking-tight font-mono-num truncate select-none cursor-pointer"
+        <button
+          type="button"
+          onClick={handleSecretTap}
+          className="w-full text-right px-3 py-4 text-5xl font-light tracking-tight font-mono-num truncate select-none cursor-pointer"
           title="Doble toque en el resultado para regresar"
         >
           {display}
-        </div>
+        </button>
         <div className="grid grid-cols-4 gap-3">
           {keys.flat().map((k) => {
             const isOp = ['÷', '×', '-', '+'].includes(k);

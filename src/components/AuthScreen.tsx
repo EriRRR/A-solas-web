@@ -16,8 +16,12 @@ export const AuthScreen: React.FC = () => {
       await signInWithGoogle();
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError('Inicio de sesión cancelado.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError('Este dominio aún no está autorizado en Firebase Authentication (Dominios autorizados).');
+      } else if (code === 'auth/popup-blocked') {
+        setError('Tu navegador bloqueó la ventana de Google. Habilita ventanas emergentes e inténtalo otra vez.');
       } else {
         setError('No pudimos iniciar sesión con Google. Revisa tu conexión e inténtalo de nuevo.');
       }

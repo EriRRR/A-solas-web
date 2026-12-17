@@ -67,10 +67,38 @@ function isIOSSafariStandalone(): boolean {
   return isIOS && isStandalone;
 }
 
+const REDIRECT_PENDING_KEY = 'asolas_auth_redirect_pending';
+
+function markRedirectPending(pending: boolean) {
+  try {
+    if (pending) {
+      sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+    } else {
+      sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isRedirectPending(): boolean {
+  try {
+    return sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export async function signInWithGoogle(): Promise<User | null> {
   if (isIOSSafariStandalone()) {
-    await signInWithRedirect(auth, googleProvider);
-    return null;
+    markRedirectPending(true);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    } catch (err) {
+      markRedirectPending(false);
+      throw err;
+    }
   }
   try {
     const result = await signInWithPopup(auth, googleProvider);
@@ -79,20 +107,26 @@ export async function signInWithGoogle(): Promise<User | null> {
     const code = (err as { code?: string })?.code || '';
     if (
       code === 'auth/popup-blocked' ||
-      code === 'auth/popup-closed-by-user' ||
       code === 'auth/operation-not-supported-in-this-environment'
     ) {
-      if (code === 'auth/popup-closed-by-user') {
-        throw err;
+      markRedirectPending(true);
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      } catch (redirectErr) {
+        markRedirectPending(false);
+        throw redirectErr;
       }
-      await signInWithRedirect(auth, googleProvider);
-      return null;
     }
     throw err;
   }
 }
 
 export async function resolveRedirectSignIn(): Promise<User | null> {
+  if (!isRedirectPending()) {
+    return null;
+  }
+  markRedirectPending(false);
   try {
     const res = await getRedirectResult(auth);
     return res?.user ?? null;

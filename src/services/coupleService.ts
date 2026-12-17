@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { OperationType, handleFirestoreError } from '../lib/firestoreError';
+import { recordKnownCoupleId } from './recoveryService';
 import type {
   ActiveRole,
   ActivityLog,
@@ -25,6 +26,7 @@ import type {
   NextTimePost,
   PlaylistTrack,
   PoseStatus,
+  PrivateFantasy,
   UserProfile,
   WishlistItem,
 } from '../types/asolas';
@@ -112,6 +114,7 @@ export async function createCoupleSpace(uid: string, displayName: string): Promi
       activeCoupleId: coupleId,
       roleInCouple: 'PARTNER_ONE',
       displayName: cleanName,
+      ownCoupleId: coupleId,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
@@ -119,6 +122,7 @@ export async function createCoupleSpace(uid: string, displayName: string): Promi
 
   try {
     await batch.commit();
+    recordKnownCoupleId(uid, coupleId);
     return {
       coupleId,
       inviteCode,
@@ -247,6 +251,7 @@ export async function joinCoupleWithCode(
 
   try {
     await batch.commit();
+    recordKnownCoupleId(uid, coupleId);
     return {
       coupleId,
       role: 'PARTNER_TWO',
@@ -315,6 +320,185 @@ export async function updateCoupleNames(
   }
 }
 
+export async function rememberOwnCoupleSpace(uid: string, coupleId: string): Promise<void> {
+  if (!uid || !coupleId) return;
+  recordKnownCoupleId(uid, coupleId);
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      ownCoupleId: coupleId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Could not remember own couple space:', err);
+  }
+}
+
+export async function reopenOwnSpace(
+  uid: string,
+  ownCoupleId: string,
+  fallbackDisplayName: string
+): Promise<PairingResult> {
+  const path = `couples/${ownCoupleId}`;
+  let coupleSnap;
+  try {
+    coupleSnap = await getDoc(doc(db, 'couples', ownCoupleId));
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.GET, path);
+  }
+  if (!coupleSnap.exists()) {
+    throw new Error('Ese espacio guardado ya no está disponible.');
+  }
+  const coupleData = coupleSnap.data() as Omit<CoupleSpace, 'id'>;
+  if (coupleData.ownerUid !== uid && coupleData.partnerOneUid !== uid) {
+    throw new Error('No tienes acceso de titular sobre ese espacio guardado.');
+  }
+
+  const cleanName = coupleData.partnerOneName || fallbackDisplayName.trim().slice(0, 80) || 'Mi Amor';
+  await ensureUserProfile(uid, cleanName);
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      activeCoupleId: ownCoupleId,
+      roleInCouple: 'PARTNER_ONE',
+      ownCoupleId,
+      updatedAt: serverTimestamp(),
+    });
+    recordKnownCoupleId(uid, ownCoupleId);
+    return {
+      coupleId: ownCoupleId,
+      inviteCode: coupleData.inviteCode,
+      role: 'PARTNER_ONE',
+      displayName: cleanName,
+      couple: { id: ownCoupleId, ...coupleData },
+    };
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function unlinkCoupleSpace(couple: CoupleSpace, uid: string): Promise<void> {
+  recordKnownCoupleId(uid, couple.id);
+  const isOwner = couple.ownerUid === uid || couple.partnerOneUid === uid;
+  const fallbackName = isOwner
+    ? couple.partnerOneName || 'Mi Amor'
+    : couple.partnerTwoName || 'Mi Amor';
+  await ensureUserProfile(uid, fallbackName);
+
+  const batch = writeBatch(db);
+
+  if (isOwner) {
+    // Never delete couples/{coupleId} so the owner conserves all saved fantasies, wishes, logs and agreements.
+    const nextInviteCode = randomInviteCode();
+    if (couple.inviteCode) {
+      try {
+        const oldInviteRef = doc(db, 'coupleInvites', couple.inviteCode);
+        const oldInviteSnap = await getDoc(oldInviteRef);
+        if (oldInviteSnap.exists() && oldInviteSnap.data()?.ownerUid === uid) {
+          batch.update(oldInviteRef, {
+            active: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Ignore invite lookup errors
+      }
+    }
+
+    batch.set(doc(db, 'coupleInvites', nextInviteCode), {
+      coupleId: couple.id,
+      ownerUid: couple.ownerUid,
+      partnerOneName: couple.partnerOneName || fallbackName,
+      active: true,
+      claimedByUid: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'couples', couple.id), {
+      partnerTwoUid: '',
+      partnerTwoName: '',
+      memberUids: [couple.partnerOneUid || couple.ownerUid].filter(Boolean),
+      inviteCode: nextInviteCode,
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'users', uid), {
+      activeCoupleId: '',
+      roleInCouple: 'NONE',
+      ownCoupleId: couple.id,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const remainingMembers = [couple.partnerOneUid || couple.ownerUid].filter(Boolean);
+    batch.update(doc(db, 'couples', couple.id), {
+      partnerTwoUid: '',
+      partnerTwoName: '',
+      memberUids: remainingMembers,
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'users', uid), {
+      activeCoupleId: '',
+      roleInCouple: 'NONE',
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.WRITE, `couples/${couple.id}`);
+  }
+}
+
+// Personal Private Fantasies (/users/{uid}/privateFantasies)
+export async function addPrivateFantasy(
+  uid: string,
+  payload: Omit<PrivateFantasy, 'id' | 'userId' | 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `users/${uid}/privateFantasies`;
+  try {
+    await addDoc(collection(db, 'users', uid, 'privateFantasies'), {
+      userId: uid,
+      title: payload.title.trim().slice(0, 140),
+      scenario: (payload.scenario || '').trim().slice(0, 1200),
+      mood: payload.mood,
+      photoFileNames: payload.photoFileNames || [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePrivateFantasy(
+  uid: string,
+  fantasyId: string,
+  patch: Partial<Pick<PrivateFantasy, 'title' | 'scenario' | 'mood' | 'photoFileNames'>>
+): Promise<void> {
+  const path = `users/${uid}/privateFantasies/${fantasyId}`;
+  const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (typeof patch.title === 'string') cleanPatch.title = patch.title.trim().slice(0, 140);
+  if (typeof patch.scenario === 'string') cleanPatch.scenario = patch.scenario.trim().slice(0, 1200);
+  if (patch.mood) cleanPatch.mood = patch.mood;
+  if (Array.isArray(patch.photoFileNames)) cleanPatch.photoFileNames = patch.photoFileNames;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'privateFantasies', fantasyId), cleanPatch);
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePrivateFantasy(uid: string, fantasyId: string): Promise<void> {
+  const path = `users/${uid}/privateFantasies/${fantasyId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'privateFantasies', fantasyId));
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 // Wishlist
 export async function addWishlistItem(
   coupleId: string,
@@ -367,7 +551,7 @@ export async function deleteSubcollectionDoc(
   }
 }
 
-// Fantasies ("Vuestras")
+// Fantasies ("Compartidas")
 export async function addFantasy(
   coupleId: string,
   uid: string,
@@ -578,6 +762,23 @@ export async function redeemCouponAndCreatePlan(
   }
 }
 
+function normalizeAccessories(accessories?: string[]): string[] {
+  if (!Array.isArray(accessories)) return [];
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of accessories) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().slice(0, 60);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(trimmed);
+    if (clean.length >= 15) break;
+  }
+  return clean;
+}
+
 // Activity Logs (Historial)
 export async function addActivityLog(
   coupleId: string,
@@ -595,11 +796,32 @@ export async function addActivityLog(
       linkedItemId: payload.linkedItemId || '',
       category: payload.category.slice(0, 40),
       rating: Math.max(1, Math.min(5, Math.round(payload.rating))),
+      accessories: normalizeAccessories(payload.accessories),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     return handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateActivityLog(
+  coupleId: string,
+  logId: string,
+  patch: Partial<ActivityLog>
+): Promise<void> {
+  const path = `couples/${coupleId}/activityLogs/${logId}`;
+  const cleanPatch: Partial<ActivityLog> = { ...patch };
+  if (patch.accessories !== undefined) {
+    cleanPatch.accessories = normalizeAccessories(patch.accessories);
+  }
+  try {
+    await updateDoc(doc(db, 'couples', coupleId, 'activityLogs', logId), {
+      ...cleanPatch,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    return handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

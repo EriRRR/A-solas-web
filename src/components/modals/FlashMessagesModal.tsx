@@ -76,7 +76,7 @@ export const FlashMessagesModal: React.FC<Props> = ({
       recorder.start();
       setRecording(true);
     } catch {
-      setVoiceError('Activa el permiso de micrófono para grabar una nota de voz.');
+      setVoiceError('Para grabar una nota de voz, concede permiso de micrófono en tu navegador (en vista previa integrada puede estar bloqueado).');
     }
   };
 

@@ -4,15 +4,21 @@ import {
   Check,
   Copy,
   EyeOff,
+  HardDrive,
+  Info,
+  Link2,
   Lock,
   LogOut,
   Palette,
+  Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Share,
   ShieldCheck,
   Smartphone,
   Trash2,
+  Unlink,
   Users,
   X,
 } from 'lucide-react';
@@ -31,7 +37,9 @@ import {
   regenerateInviteCode,
   updateAgreement,
   updateCoupleNames,
+  type PairingResult,
 } from '../../services/coupleService';
+import { discoverAndRecoverBestSpace } from '../../services/recoveryService';
 import { signOutUser } from '../../lib/firebase';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 
@@ -47,6 +55,8 @@ interface Props {
   panicMode: PanicModeType;
   onChangePanicMode: (m: PanicModeType) => void;
   onTriggerPanic: () => void;
+  onUnlinkCouple: () => Promise<void>;
+  onRecoveredSpace: (result: PairingResult, itemCount: number) => void;
 }
 
 export const ConfigTab: React.FC<Props> = ({
@@ -61,9 +71,12 @@ export const ConfigTab: React.FC<Props> = ({
   panicMode,
   onChangePanicMode,
   onTriggerPanic,
+  onUnlinkCouple,
+  onRecoveredSpace,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
 
   const [p1Name, setP1Name] = useState(couple.partnerOneName || '');
@@ -72,6 +85,7 @@ export const ConfigTab: React.FC<Props> = ({
   const [savedNamesMsg, setSavedNamesMsg] = useState(false);
 
   const [showAddAgreement, setShowAddAgreement] = useState(false);
+  const [editingAgreement, setEditingAgreement] = useState<Agreement | null>(null);
   const [agTitle, setAgTitle] = useState('');
   const [agDetails, setAgDetails] = useState('');
   const [agKind, setAgKind] = useState<AgreementKind>('AGREEMENT');
@@ -81,12 +95,47 @@ export const ConfigTab: React.FC<Props> = ({
   const [pinInput, setPinInput] = useState('');
   const [showPinSetup, setShowPinSetup] = useState(false);
 
+  const [storagePersisted, setStoragePersisted] = useState<'checking' | 'persisted' | 'standard' | 'unsupported'>('checking');
+  const [storageUsageText, setStorageUsageText] = useState<string | null>(null);
+  const [requestingPersist, setRequestingPersist] = useState(false);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [storageFeedback, setStorageFeedback] = useState<string | null>(null);
+
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
+  const [unlinkError, setUnlinkError] = useState<string | null>(null);
+  const [recoveringPrev, setRecoveringPrev] = useState(false);
+  const [recoverPrevMsg, setRecoverPrevMsg] = useState<string | null>(null);
+
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   useEffect(() => {
     setP1Name(couple.partnerOneName || '');
     setP2Name(couple.partnerTwoName || '');
   }, [couple.partnerOneName, couple.partnerTwoName]);
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persisted) {
+      navigator.storage
+        .persisted()
+        .then((persisted) => setStoragePersisted(persisted ? 'persisted' : 'standard'))
+        .catch(() => setStoragePersisted('unsupported'));
+    } else {
+      setStoragePersisted('unsupported');
+    }
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      navigator.storage
+        .estimate()
+        .then((est) => {
+          if (typeof est.usage === 'number') {
+            const mb = (est.usage / (1024 * 1024)).toFixed(1);
+            setStorageUsageText(`${mb} MB en uso`);
+          }
+        })
+        .catch(() => setStorageUsageText(null));
+    }
+  }, []);
 
   useEffect(() => {
     if (!couple.inviteCode) return;
@@ -105,12 +154,116 @@ export const ConfigTab: React.FC<Props> = ({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const handleShareInviteLink = async () => {
+    const inviteUrl = `${window.location.origin}/?code=${encodeURIComponent(couple.inviteCode)}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'A Solas · Invitación privada',
+          text: `Únete a nuestro espacio privado en A Solas con el código ${couple.inviteCode}`,
+          url: inviteUrl,
+        });
+        return;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
+      }
+    }
+    await navigator.clipboard.writeText(inviteUrl);
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 2000);
+  };
+
+  const handleRequestPersistence = async () => {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
+      setStoragePersisted('unsupported');
+      setStorageFeedback(
+        'Este navegador gestiona el almacenamiento automáticamente. Instala A Solas en pantalla de inicio para conservar mejor los datos locales.'
+      );
+      return;
+    }
+    setRequestingPersist(true);
+    setStorageFeedback(null);
+    try {
+      const granted = await navigator.storage.persist();
+      setStoragePersisted(granted ? 'persisted' : 'standard');
+      setStorageFeedback(
+        granted
+          ? 'Almacenamiento local protegido frente a limpieza automática del navegador.'
+          : 'El navegador mantiene gestión estándar. En Safari/iOS, añade la app a pantalla de inicio para proteger tus datos.'
+      );
+    } catch {
+      setStorageFeedback('No se pudo modificar la persistencia en este navegador.');
+    } finally {
+      setRequestingPersist(false);
+    }
+  };
+
+  const handleClearOfflineCache = async () => {
+    setClearingCache(true);
+    setStorageFeedback(null);
+    try {
+      let deletedCaches = 0;
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((key) => window.caches.delete(key)));
+        deletedCaches = keys.length;
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('asolas_pending_invite_code');
+        sessionStorage.removeItem('asolas_auth_redirect_pending');
+      }
+      setConfirmClearCache(false);
+      setStorageFeedback(
+        deletedCaches > 0
+          ? `Se limpiaron ${deletedCaches} cachés locales manteniendo tu sesión y tu PIN intactos.`
+          : 'No había cachés offline pendientes. Tu sesión y preferencias siguen intactas.'
+      );
+    } catch {
+      setStorageFeedback('No pudimos limpiar la caché local en este navegador.');
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
   const handleRegenerate = async () => {
     setRegenerating(true);
     try {
       await regenerateInviteCode(couple.id, couple.ownerUid, couple.partnerOneName, couple.inviteCode);
     } finally {
       setRegenerating(false);
+    }
+  };
+
+  const handleConfirmUnlink = async () => {
+    setUnlinking(true);
+    setUnlinkError(null);
+    try {
+      await onUnlinkCouple();
+    } catch (err) {
+      setUnlinkError(
+        err instanceof Error ? err.message : 'No pudimos desvincular la pareja ahora. Inténtalo de nuevo.'
+      );
+      setUnlinking(false);
+    }
+  };
+
+  const handleRecoverPrevious = async () => {
+    setRecoveringPrev(true);
+    setRecoverPrevMsg(null);
+    try {
+      const outcome = await discoverAndRecoverBestSpace(uid, couple.partnerOneName || 'Mi Amor', {
+        excludeCoupleId: couple.id,
+        minItemsRequired: 1,
+      });
+      if (outcome.recovered && outcome.pairing) {
+        onRecoveredSpace(outcome.pairing, outcome.itemCount);
+      } else {
+        setRecoverPrevMsg('No se encontraron otros espacios huérfanos con datos anteriores.');
+      }
+    } catch {
+      setRecoverPrevMsg('No pudimos completar la búsqueda en este momento.');
+    } finally {
+      setRecoveringPrev(false);
     }
   };
 
@@ -126,18 +279,49 @@ export const ConfigTab: React.FC<Props> = ({
     }
   };
 
+  const openCreateAgreementModal = () => {
+    setEditingAgreement(null);
+    setAgTitle('');
+    setAgDetails('');
+    setAgKind('AGREEMENT');
+    setAgScope('INTIMACY');
+    setAgEssential(true);
+    setShowAddAgreement(true);
+  };
+
+  const openEditAgreementModal = (ag: Agreement) => {
+    setEditingAgreement(ag);
+    setAgTitle(ag.title);
+    setAgDetails(ag.details || '');
+    setAgKind(ag.kind);
+    setAgScope(ag.scope);
+    setAgEssential(ag.essential);
+    setShowAddAgreement(true);
+  };
+
   const handleCreateAgreement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!agTitle.trim()) return;
-    await addAgreement(couple.id, uid, {
-      title: agTitle,
-      details: agDetails,
-      kind: agKind,
-      scope: agScope,
-      partnerOneConfirmed: myRole === 'PARTNER_ONE',
-      partnerTwoConfirmed: myRole === 'PARTNER_TWO',
-      essential: agEssential,
-    });
+    if (editingAgreement) {
+      await updateAgreement(couple.id, editingAgreement.id, {
+        title: agTitle.trim().slice(0, 140),
+        details: agDetails.trim().slice(0, 1000),
+        kind: agKind,
+        scope: agScope,
+        essential: agEssential,
+      });
+    } else {
+      await addAgreement(couple.id, uid, {
+        title: agTitle,
+        details: agDetails,
+        kind: agKind,
+        scope: agScope,
+        partnerOneConfirmed: myRole === 'PARTNER_ONE',
+        partnerTwoConfirmed: myRole === 'PARTNER_TWO',
+        essential: agEssential,
+      });
+    }
+    setEditingAgreement(null);
     setAgTitle('');
     setAgDetails('');
     setShowAddAgreement(false);
@@ -167,10 +351,10 @@ export const ConfigTab: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="flex-1 w-full space-y-3">
+          <div className="flex-1 w-full min-w-0 space-y-3">
             <div>
               <p className="text-xs text-[var(--as-muted)]">Código de invitación</p>
-              <p className="font-mono-num text-2xl font-semibold tracking-widest text-[var(--as-gold)] mt-0.5">
+              <p className="font-mono-num text-2xl font-semibold tracking-widest text-[var(--as-gold)] mt-0.5 break-all">
                 {couple.inviteCode}
               </p>
               <p className="text-xs text-[var(--as-subtle)] mt-1">
@@ -186,6 +370,13 @@ export const ConfigTab: React.FC<Props> = ({
                 {copied ? <Check className="w-3.5 h-3.5 text-[var(--as-gold)]" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copiado' : 'Copiar código'}</span>
               </button>
+              <button
+                onClick={handleShareInviteLink}
+                className="min-h-[40px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--as-text)] flex items-center gap-1.5"
+              >
+                {linkCopied ? <Check className="w-3.5 h-3.5 text-[var(--as-gold)]" /> : <Link2 className="w-3.5 h-3.5 text-[var(--as-gold)]" />}
+                <span>{linkCopied ? 'Enlace copiado' : 'Compartir enlace'}</span>
+              </button>
               {couple.ownerUid === uid && (
                 <button
                   disabled={regenerating}
@@ -198,6 +389,71 @@ export const ConfigTab: React.FC<Props> = ({
               )}
             </div>
           </div>
+        </div>
+
+        <div className="pt-4 border-t border-[var(--as-border)]/70 space-y-2.5">
+          {!confirmUnlink ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-xs text-[var(--as-muted)] leading-relaxed">
+                {couple.ownerUid === uid
+                  ? 'Puedes desvincular a tu pareja o cambiar de espacio; tus fantasías privadas y este espacio guardado se conservan siempre.'
+                  : 'Puedes desvincular tu cuenta de este espacio; tus fantasías privadas se conservan siempre.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={recoveringPrev}
+                  onClick={handleRecoverPrevious}
+                  className="min-h-[40px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] hover:border-[var(--as-gold)] px-3.5 py-2 text-xs font-medium text-[var(--as-text)] flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-[var(--as-gold)]" />
+                  <span>{recoveringPrev ? 'Buscando...' : 'Recuperar datos anteriores'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmUnlink(true);
+                    setUnlinkError(null);
+                  }}
+                  className="min-h-[40px] rounded-xl border border-[var(--as-crimson)]/40 bg-[var(--as-elevated)] hover:border-[var(--as-crimson-bright)] px-3.5 py-2 text-xs font-medium text-[var(--as-crimson-bright)] flex items-center justify-center gap-1.5"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  <span>Desvincular pareja</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-[var(--as-crimson)]/50 bg-[var(--as-elevated)] p-3.5 space-y-3">
+              <p className="text-xs text-[var(--as-text)] leading-relaxed">
+                {couple.ownerUid === uid
+                  ? '¿Confirmas desvincular la pareja? Se retirará el acceso de tu pareja y volverás a la pantalla inicial, pero tus fantasías privadas y todo lo que guardaste en este espacio permanecerán intactos.'
+                  : '¿Confirmas salir de este espacio? Tus fantasías privadas y tu espacio propio guardado seguirán intactos.'}
+              </p>
+              {unlinkError && <p className="text-xs text-[var(--as-crimson-bright)]">{unlinkError}</p>}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={unlinking}
+                  onClick={handleConfirmUnlink}
+                  className="min-h-[40px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {unlinking ? 'Desvinculando...' : 'Confirmar desvinculación'}
+                </button>
+                <button
+                  type="button"
+                  disabled={unlinking}
+                  onClick={() => {
+                    setConfirmUnlink(false);
+                    setUnlinkError(null);
+                  }}
+                  className="min-h-[40px] rounded-xl border border-[var(--as-border)] px-3.5 py-2 text-xs text-[var(--as-muted)] hover:text-[var(--as-text)]"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+          {recoverPrevMsg && <p className="text-xs text-[var(--as-gold)]">{recoverPrevMsg}</p>}
         </div>
       </section>
 
@@ -248,7 +504,7 @@ export const ConfigTab: React.FC<Props> = ({
             <h3 className="font-display text-xl font-semibold">Acuerdos y límites</h3>
           </div>
           <button
-            onClick={() => setShowAddAgreement(true)}
+            onClick={openCreateAgreementModal}
             className="min-h-[40px] rounded-xl bg-[var(--as-elevated)] border border-[var(--as-border)] px-3 py-1.5 text-xs font-semibold text-[var(--as-text)] flex items-center gap-1"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -264,6 +520,7 @@ export const ConfigTab: React.FC<Props> = ({
           <div className="space-y-2.5">
             {agreements.map((ag) => {
               const myConfirmed = myRole === 'PARTNER_ONE' ? ag.partnerOneConfirmed : ag.partnerTwoConfirmed;
+              const partnerConfirmed = myRole === 'PARTNER_ONE' ? ag.partnerTwoConfirmed : ag.partnerOneConfirmed;
               const bothConfirmed = ag.partnerOneConfirmed && ag.partnerTwoConfirmed;
               return (
                 <div
@@ -271,8 +528,8 @@ export const ConfigTab: React.FC<Props> = ({
                   className="rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] p-3.5 space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--as-muted)]">
                         <span className="text-[var(--as-gold)]">{ag.kind}</span>
                         <span aria-hidden="true">·</span>
                         <span>{ag.scope}</span>
@@ -283,21 +540,39 @@ export const ConfigTab: React.FC<Props> = ({
                           </>
                         )}
                       </div>
-                      <p className="text-sm font-semibold text-[var(--as-text)] mt-0.5">{ag.title}</p>
+                      <p className="text-sm font-semibold text-[var(--as-text)] mt-0.5 break-words">{ag.title}</p>
                     </div>
-                    <button
-                      onClick={() => deleteSubcollectionDoc(couple.id, 'agreements', ag.id)}
-                      aria-label="Eliminar acuerdo"
-                      className="p-1.5 text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditAgreementModal(ag)}
+                        aria-label="Editar acuerdo"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-gold)]"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteSubcollectionDoc(couple.id, 'agreements', ag.id)}
+                        aria-label="Eliminar acuerdo"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--as-subtle)] hover:text-[var(--as-crimson-bright)]"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                   {ag.details && <p className="text-xs text-[var(--as-muted)]">{ag.details}</p>}
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[11px] text-[var(--as-subtle)]">
-                      {bothConfirmed ? 'Confirmado por ambos' : 'Pendiente confirmación mutua'}
-                    </span>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-[var(--as-border)]/50">
+                    <div className="space-y-0.5 text-[11px] text-[var(--as-subtle)]">
+                      <p className={bothConfirmed ? 'text-[var(--as-gold)] font-medium' : ''}>
+                        {bothConfirmed ? 'Confirmado por ambos' : 'Pendiente confirmación mutua'}
+                      </p>
+                      <p>
+                        Mi voto: <span className="text-[var(--as-text)]">{myConfirmed ? 'Confirmado' : 'Pendiente'}</span>
+                        {' · '}
+                        Pareja: <span className="text-[var(--as-text)]">{partnerConfirmed ? 'Confirmado' : 'Pendiente'}</span>
+                      </p>
+                    </div>
                     <button
                       onClick={() =>
                         updateAgreement(
@@ -308,10 +583,10 @@ export const ConfigTab: React.FC<Props> = ({
                             : { partnerTwoConfirmed: !myConfirmed }
                         )
                       }
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-medium border ${
+                      className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium border self-start sm:self-auto ${
                         myConfirmed
                           ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
-                          : 'border-[var(--as-border)] text-[var(--as-muted)]'
+                          : 'border-[var(--as-border)] text-[var(--as-muted)] hover:text-[var(--as-text)]'
                       }`}
                     >
                       {myConfirmed ? 'Confirmado' : 'Confirmar'}
@@ -469,6 +744,110 @@ export const ConfigTab: React.FC<Props> = ({
         )}
       </section>
 
+      {/* Local Storage & Mobile Cookie Mitigation */}
+      <section className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <HardDrive className="w-5 h-5 text-[var(--as-gold)] shrink-0" />
+            <h3 className="font-display text-xl font-semibold">Almacenamiento local y Safari móvil</h3>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
+            {storageUsageText && (
+              <>
+                <span className="font-mono-num">{storageUsageText}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            <span className="font-medium text-[var(--as-gold)]">
+              {storagePersisted === 'checking'
+                ? 'Comprobando...'
+                : storagePersisted === 'persisted'
+                  ? 'Protegido'
+                  : storagePersisted === 'standard'
+                    ? 'Estándar'
+                    : 'Automático'}
+            </span>
+          </div>
+        </div>
+
+        <p className="text-xs text-[var(--as-muted)] leading-relaxed">
+          Tus listas, fantasías y acuerdos se sincronizan en Firebase, mientras que tu PIN local, tema, caché sin conexión y fotos privadas adjuntas se guardan en este navegador. En Safari móvil (iOS/iPadOS), las políticas anti-rastreo (ITP) pueden limpiar almacenamiento local tras varios días sin uso si la app no está instalada en pantalla de inicio.
+        </p>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={requestingPersist || storagePersisted === 'persisted'}
+            onClick={handleRequestPersistence}
+            className="min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] hover:border-[var(--as-gold)] px-4 py-2 text-xs font-medium text-[var(--as-text)] disabled:opacity-60"
+          >
+            {storagePersisted === 'persisted'
+              ? 'Almacenamiento protegido'
+              : requestingPersist
+                ? 'Solicitando...'
+                : 'Proteger almacenamiento local'}
+          </button>
+
+          {!confirmClearCache ? (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmClearCache(true);
+                setStorageFeedback(null);
+              }}
+              className="min-h-[44px] rounded-xl border border-[var(--as-border)] px-4 py-2 text-xs font-medium text-[var(--as-muted)] hover:text-[var(--as-text)]"
+            >
+              Limpiar caché offline
+            </button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={clearingCache}
+                onClick={handleClearOfflineCache}
+                className="min-h-[44px] rounded-xl bg-[var(--as-crimson)] px-4 py-2 text-xs font-semibold text-white"
+              >
+                {clearingCache ? 'Limpiando...' : 'Confirmar limpieza'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClearCache(false)}
+                className="min-h-[44px] rounded-xl border border-[var(--as-border)] px-3.5 py-2 text-xs text-[var(--as-muted)]"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
+        </div>
+
+        {storageFeedback && (
+          <p className="text-xs text-[var(--as-gold)] pt-1 leading-relaxed">
+            {storageFeedback}
+          </p>
+        )}
+
+        <div className="pt-4 border-t border-[var(--as-border)]/70 space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--as-text)]">
+            <Info className="w-4 h-4 text-[var(--as-gold)] shrink-0" />
+            <span>Guía para evitar bloqueos de cookies y sesión en iOS / móvil</span>
+          </div>
+          <ol className="text-xs text-[var(--as-muted)] space-y-2 leading-relaxed">
+            <li>
+              1. <strong className="text-[var(--as-text)]">Abre A Solas desde la pantalla de inicio:</strong> como app instalada evita la caducidad de 7 días de Safari (ITP) y entra con Google mediante redirección directa sin depender de iframes ni cookies de terceros.
+            </li>
+            <li>
+              2. <strong className="text-[var(--as-text)]">Revisa los ajustes de Safari si entras desde el navegador:</strong> en <em>Ajustes &gt; Safari</em> mantén desactivado &ldquo;Bloquear todas las cookies&rdquo;, permite ventanas emergentes al iniciar sesión o desactiva temporalmente &ldquo;Evitar el seguimiento entre sitios&rdquo; si el acceso con Google se interrumpe.
+            </li>
+            <li>
+              3. <strong className="text-[var(--as-text)]">No uses pestañas privadas:</strong> en navegación privada Safari y Chrome móvil borran la sesión local, el PIN y la caché en cuanto cierras la ventana.
+            </li>
+            <li>
+              4. <strong className="text-[var(--as-text)]">Respalda tu almacenamiento de fotos privadas:</strong> las imágenes adjuntas a deseos y fantasías se comprimen en este dispositivo; proteger el almacenamiento local ayuda a evitar que el sistema las libere automáticamente.
+            </li>
+          </ol>
+        </div>
+      </section>
+
       {/* Sign out */}
       <button
         onClick={() => signOutUser()}
@@ -478,16 +857,33 @@ export const ConfigTab: React.FC<Props> = ({
         <span>Cerrar sesión</span>
       </button>
 
-      {/* Modal Add Agreement */}
+      {/* Modal Add / Edit Agreement */}
       {showAddAgreement && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAddAgreement(false);
+              setEditingAgreement(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
           <form
             onSubmit={handleCreateAgreement}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-2xl font-semibold">Nuevo acuerdo o límite</h3>
-              <button type="button" onClick={() => setShowAddAgreement(false)} className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)]">
+              <h3 className="font-display text-2xl font-semibold">
+                {editingAgreement ? 'Editar acuerdo' : 'Nuevo acuerdo o límite'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddAgreement(false);
+                  setEditingAgreement(null);
+                }}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)]"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -500,7 +896,7 @@ export const ConfigTab: React.FC<Props> = ({
               placeholder="Ej. Palabra de pausa inmediata"
               className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 text-sm text-[var(--as-text)]"
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <select
                 value={agKind}
                 onChange={(e) => setAgKind(e.target.value as AgreementKind)}
@@ -541,7 +937,7 @@ export const ConfigTab: React.FC<Props> = ({
               />
             </label>
             <button type="submit" className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] text-sm font-semibold text-white">
-              Guardar acuerdo
+              {editingAgreement ? 'Guardar cambios' : 'Guardar acuerdo'}
             </button>
           </form>
         </div>

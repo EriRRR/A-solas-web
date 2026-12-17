@@ -101,7 +101,7 @@ export const PlaylistModal: React.FC<Props> = ({
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[var(--as-text)] truncate">{t.title}</p>
                     <p className="text-xs text-[var(--as-muted)] truncate">
-                      {t.artist} · {t.addedByRole === myRole ? myName.split(' ')[0] : partnerName.split(' ')[0]}
+                      {t.artist} · {t.addedByRole === myRole ? 'Mía' : 'Pareja'}
                     </p>
                   </div>
                 </div>
