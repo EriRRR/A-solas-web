@@ -27,7 +27,7 @@ service cloud.firestore {
     }
 
     function isValidTs(val) {
-      return val == request.time || (val is int && val >= 0);
+      return val == null || val is timestamp || val == request.time || (val is int && val >= 0);
     }
 
     function isOptionalString(data, key, maxLen) {
@@ -63,7 +63,6 @@ service cloud.firestore {
 
     function isValidUser(data, userId) {
       return data.keys().hasAll(['userId', 'activeCoupleId', 'roleInCouple', 'displayName']) &&
-        data.keys().hasOnly(['userId', 'activeCoupleId', 'roleInCouple', 'displayName', 'createdAt', 'updatedAt']) &&
         data.userId is string && data.userId == userId &&
         (data.activeCoupleId == null || (data.activeCoupleId is string && data.activeCoupleId.size() <= 128)) &&
         data.roleInCouple in ['NONE', 'PARTNER_ONE', 'PARTNER_TWO'] &&
@@ -74,10 +73,9 @@ service cloud.firestore {
 
     function isValidInvite(data) {
       return data.keys().hasAll(['coupleId', 'ownerUid', 'partnerOneName', 'active']) &&
-        data.keys().hasOnly(['coupleId', 'ownerUid', 'partnerOneName', 'active', 'claimedByUid', 'createdAt', 'updatedAt']) &&
         isValidId(data.coupleId) &&
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
-        data.partnerOneName is string && data.partnerOneName.size() >= 1 && data.partnerOneName.size() <= 80 &&
+        data.partnerOneName is string && data.partnerOneName.size() <= 80 &&
         data.active is bool &&
         isOptionalString(data, 'claimedByUid', 128) &&
         (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
@@ -86,13 +84,13 @@ service cloud.firestore {
 
     function isValidCouple(data) {
       return data.keys().hasAll(['ownerUid', 'partnerOneUid', 'memberUids', 'partnerOneName', 'inviteCode']) &&
-        data.keys().hasOnly(['ownerUid', 'partnerOneUid', 'partnerTwoUid', 'memberUids', 'partnerOneName', 'partnerTwoName', 'inviteCode', 'createdAt', 'updatedAt']) &&
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
         data.partnerOneUid is string && data.partnerOneUid.size() >= 1 && data.partnerOneUid.size() <= 128 &&
         isOptionalString(data, 'partnerTwoUid', 128) &&
         data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
         data.memberUids[0] is string &&
-        data.partnerOneName is string && data.partnerOneName.size() >= 1 && data.partnerOneName.size() <= 80 &&
+        (data.memberUids.size() == 1 || data.memberUids[1] is string) &&
+        data.partnerOneName is string && data.partnerOneName.size() <= 80 &&
         isOptionalString(data, 'partnerTwoName', 80) &&
         data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 32 &&
         (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
@@ -306,7 +304,8 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId);
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId) &&
+        incoming().keys().hasOnly(['userId', 'activeCoupleId', 'roleInCouple', 'displayName', 'createdAt', 'updatedAt']);
       allow update: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'roleInCouple', 'displayName', 'updatedAt']);
@@ -318,6 +317,7 @@ service cloud.firestore {
       allow get: if isValidId(inviteCode) && isSignedIn();
       allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(inviteCode) && isSignedIn() && isValidInvite(incoming()) &&
+        incoming().keys().hasOnly(['coupleId', 'ownerUid', 'partnerOneName', 'active', 'claimedByUid', 'createdAt', 'updatedAt']) &&
         incoming().ownerUid == request.auth.uid && incoming().active == true;
       allow update: if isValidId(inviteCode) && isSignedIn() && isValidInvite(incoming()) && (
         (existing().ownerUid == request.auth.uid &&
@@ -348,6 +348,7 @@ service cloud.firestore {
         ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
       );
       allow create: if isValidId(coupleId) && isSignedIn() && isValidCouple(incoming()) &&
+        incoming().keys().hasOnly(['ownerUid', 'partnerOneUid', 'partnerTwoUid', 'memberUids', 'partnerOneName', 'partnerTwoName', 'inviteCode', 'createdAt', 'updatedAt']) &&
         incoming().ownerUid == request.auth.uid &&
         incoming().partnerOneUid == request.auth.uid &&
         request.auth.uid in incoming().memberUids &&

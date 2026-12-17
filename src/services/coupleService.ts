@@ -15,6 +15,7 @@ import type {
   ActiveRole,
   ActivityLog,
   Agreement,
+  CoupleSpace,
   Coupon,
   DailyQuestion,
   Fantasy,
@@ -62,14 +63,23 @@ export async function ensureUserProfile(uid: string, displayName: string): Promi
   }
 }
 
-export async function createCoupleSpace(uid: string, displayName: string): Promise<{ coupleId: string; inviteCode: string }> {
+export interface PairingResult {
+  coupleId: string;
+  inviteCode?: string;
+  role: 'PARTNER_ONE' | 'PARTNER_TWO';
+  displayName: string;
+  couple: CoupleSpace;
+}
+
+export async function createCoupleSpace(uid: string, displayName: string): Promise<PairingResult> {
   const cleanName = displayName.trim().slice(0, 80) || 'Pareja 1';
+  await ensureUserProfile(uid, cleanName);
   const inviteCode = randomInviteCode();
   const coupleRef = doc(collection(db, 'couples'));
   const coupleId = coupleRef.id;
   const batch = writeBatch(db);
 
-  batch.set(coupleRef, {
+  const couplePayload = {
     ownerUid: uid,
     partnerOneUid: uid,
     partnerTwoUid: '',
@@ -77,6 +87,10 @@ export async function createCoupleSpace(uid: string, displayName: string): Promi
     partnerOneName: cleanName,
     partnerTwoName: '',
     inviteCode,
+  };
+
+  batch.set(coupleRef, {
+    ...couplePayload,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -91,21 +105,22 @@ export async function createCoupleSpace(uid: string, displayName: string): Promi
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(
-    doc(db, 'users', uid),
-    {
-      userId: uid,
-      activeCoupleId: coupleId,
-      roleInCouple: 'PARTNER_ONE',
-      displayName: cleanName,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  batch.update(doc(db, 'users', uid), {
+    activeCoupleId: coupleId,
+    roleInCouple: 'PARTNER_ONE',
+    displayName: cleanName,
+    updatedAt: serverTimestamp(),
+  });
 
   try {
     await batch.commit();
-    return { coupleId, inviteCode };
+    return {
+      coupleId,
+      inviteCode,
+      role: 'PARTNER_ONE',
+      displayName: cleanName,
+      couple: { id: coupleId, ...couplePayload },
+    };
   } catch (err) {
     return handleFirestoreError(err, OperationType.CREATE, `couples/${coupleId}`);
   }
@@ -115,16 +130,27 @@ export async function joinCoupleWithCode(
   uid: string,
   displayName: string,
   rawCode: string
-): Promise<{ coupleId: string }> {
-  const code = rawCode.trim().toUpperCase();
-  if (!code || !/^[A-Z0-9_-]{4,32}$/.test(code)) {
+): Promise<PairingResult> {
+  const trimmed = rawCode.trim();
+  const code = trimmed.toUpperCase();
+  if (!code || !/^[A-Z0-9_-]{4,32}$/i.test(trimmed)) {
     throw new Error('Código de invitación inválido.');
   }
   const cleanName = displayName.trim().slice(0, 80) || 'Pareja 2';
-  const inviteRef = doc(db, 'coupleInvites', code);
+  await ensureUserProfile(uid, cleanName);
+
+  let inviteRef = doc(db, 'coupleInvites', code);
   let inviteSnap;
   try {
     inviteSnap = await getDoc(inviteRef);
+    if (!inviteSnap.exists() && trimmed !== code) {
+      const altRef = doc(db, 'coupleInvites', trimmed);
+      const altSnap = await getDoc(altRef);
+      if (altSnap.exists()) {
+        inviteRef = altRef;
+        inviteSnap = altSnap;
+      }
+    }
   } catch (err) {
     return handleFirestoreError(err, OperationType.GET, `coupleInvites/${code}`);
   }
@@ -133,15 +159,42 @@ export async function joinCoupleWithCode(
     throw new Error('No encontramos ese código de invitación.');
   }
   const invite = inviteSnap.data();
-  if (!invite.active) {
-    throw new Error('Ese código ya fue utilizado o desactivado.');
-  }
   if (invite.ownerUid === uid) {
-    throw new Error('Este código pertenece a tu propio espacio.');
+    throw new Error(
+      'Este código fue creado con esta misma cuenta de Google. Inicia sesión con la cuenta de tu pareja para unirla.'
+    );
   }
 
   const coupleId = String(invite.coupleId);
   const coupleRef = doc(db, 'couples', coupleId);
+
+  if (!invite.active) {
+    try {
+      const existingCoupleSnap = await getDoc(coupleRef);
+      if (existingCoupleSnap.exists()) {
+        const coupleData = existingCoupleSnap.data() as Omit<CoupleSpace, 'id'>;
+        const members: string[] = Array.isArray(coupleData.memberUids) ? coupleData.memberUids : [];
+        if (coupleData.partnerTwoUid === uid || members.includes(uid)) {
+          await updateDoc(doc(db, 'users', uid), {
+            activeCoupleId: coupleId,
+            roleInCouple: 'PARTNER_TWO',
+            displayName: cleanName,
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            coupleId,
+            role: 'PARTNER_TWO',
+            displayName: cleanName,
+            couple: { id: coupleId, ...coupleData },
+          };
+        }
+      }
+    } catch {
+      // Fall through to standard used-invite error if not a member of that couple
+    }
+    throw new Error('Ese código ya fue utilizado o desactivado.');
+  }
+
   let coupleSnap;
   try {
     coupleSnap = await getDoc(coupleRef);
@@ -151,17 +204,18 @@ export async function joinCoupleWithCode(
   if (!coupleSnap.exists()) {
     throw new Error('El espacio de pareja asociado ya no existe.');
   }
-  const coupleData = coupleSnap.data();
+  const coupleData = coupleSnap.data() as Omit<CoupleSpace, 'id'>;
   const existingMembers: string[] = Array.isArray(coupleData.memberUids) ? coupleData.memberUids : [];
   if (existingMembers.length >= 2 && !existingMembers.includes(uid)) {
     throw new Error('Este espacio de pareja ya tiene dos integrantes.');
   }
 
+  const nextMembers = existingMembers.includes(uid) ? existingMembers : [...existingMembers, uid];
   const batch = writeBatch(db);
   batch.update(coupleRef, {
     partnerTwoUid: uid,
     partnerTwoName: cleanName,
-    memberUids: existingMembers.includes(uid) ? existingMembers : [...existingMembers, uid],
+    memberUids: nextMembers,
     updatedAt: serverTimestamp(),
   });
   batch.update(inviteRef, {
@@ -169,21 +223,27 @@ export async function joinCoupleWithCode(
     claimedByUid: uid,
     updatedAt: serverTimestamp(),
   });
-  batch.set(
-    doc(db, 'users', uid),
-    {
-      userId: uid,
-      activeCoupleId: coupleId,
-      roleInCouple: 'PARTNER_TWO',
-      displayName: cleanName,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  batch.update(doc(db, 'users', uid), {
+    activeCoupleId: coupleId,
+    roleInCouple: 'PARTNER_TWO',
+    displayName: cleanName,
+    updatedAt: serverTimestamp(),
+  });
 
   try {
     await batch.commit();
-    return { coupleId };
+    return {
+      coupleId,
+      role: 'PARTNER_TWO',
+      displayName: cleanName,
+      couple: {
+        ...coupleData,
+        id: coupleId,
+        partnerTwoUid: uid,
+        partnerTwoName: cleanName,
+        memberUids: nextMembers,
+      },
+    };
   } catch (err) {
     return handleFirestoreError(err, OperationType.UPDATE, `couples/${coupleId}`);
   }

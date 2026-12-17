@@ -19,7 +19,7 @@ import { getTodayKey } from './data/dailyQuestionsDeck';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { auth, db, resolveRedirectSignIn } from './lib/firebase';
 import { OperationType, handleFirestoreError } from './lib/firestoreError';
-import { ensureUserProfile } from './services/coupleService';
+import { ensureUserProfile, type PairingResult } from './services/coupleService';
 import type {
   ActiveRole,
   ActivityLog,
@@ -113,6 +113,8 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [couple, setCouple] = useState<CoupleSpace | null>(null);
+  const [coupleResolvedId, setCoupleResolvedId] = useState<string | null>(null);
+  const [isPairingBusy, setIsPairingBusy] = useState(false);
 
   // Live subcollections
   const [wishlistItems, setWishlistItems] = useState<WishlistItem[]>([]);
@@ -204,25 +206,43 @@ export default function App() {
     setPanicMode(m);
   };
 
-  // Auth listener
+  // Auth listener (wait for any pending iOS Safari redirect sign-in before marking authReady)
   useEffect(() => {
-    resolveRedirectSignIn();
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      if (nextUser) {
-        try {
-          const p = await ensureUserProfile(nextUser.uid, nextUser.displayName || 'Mi Amor');
-          setProfile(p);
-        } catch (err) {
-          console.error('Profile init error:', err);
+    let active = true;
+    let unsubAuth: (() => void) | undefined;
+
+    (async () => {
+      await resolveRedirectSignIn();
+      if (!active) return;
+      unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+        setUser(nextUser);
+        if (nextUser) {
+          try {
+            const p = await ensureUserProfile(nextUser.uid, nextUser.displayName || 'Mi Amor');
+            if (active) {
+              setProfile((prev) => {
+                if (prev?.activeCoupleId && !p.activeCoupleId) return prev;
+                return p;
+              });
+            }
+          } catch (err) {
+            console.error('Profile init error:', err);
+          }
+        } else {
+          setProfile(null);
+          setCouple(null);
+          setCoupleResolvedId(null);
         }
-      } else {
-        setProfile(null);
-        setCouple(null);
-      }
-      setAuthReady(true);
-    });
-    return unsub;
+        if (active) {
+          setAuthReady(true);
+        }
+      });
+    })();
+
+    return () => {
+      active = false;
+      unsubAuth?.();
+    };
   }, []);
 
   // User profile live listener
@@ -233,9 +253,19 @@ export default function App() {
     const unsub = onSnapshot(
       doc(db, 'users', uid),
       (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
-        }
+        if (!snap.exists()) return;
+        const incoming = snap.data() as UserProfile;
+        setProfile((prev) => {
+          // Do not overwrite an active paired session with a stale cached/pending empty activeCoupleId
+          if (
+            prev?.activeCoupleId &&
+            !incoming.activeCoupleId &&
+            (snap.metadata.fromCache || snap.metadata.hasPendingWrites)
+          ) {
+            return prev;
+          }
+          return incoming;
+        });
       },
       (err) => handleFirestoreError(err, OperationType.GET, path)
     );
@@ -247,6 +277,7 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !uid || !activeCoupleId) {
       setCouple(null);
+      setCoupleResolvedId(null);
       return;
     }
 
@@ -256,13 +287,16 @@ export default function App() {
       (snap) => {
         if (snap.exists()) {
           setCouple({ id: snap.id, ...(snap.data() as Omit<CoupleSpace, 'id'>) });
-        } else {
+          setCoupleResolvedId(activeCoupleId);
+        } else if (!snap.metadata.fromCache) {
           setCouple(null);
+          setCoupleResolvedId(activeCoupleId);
         }
       },
       (err) => {
         if ((err as { code?: string })?.code === 'permission-denied') {
           setCouple(null);
+          setCoupleResolvedId(activeCoupleId);
           console.warn('No active couple membership for:', couplePath);
           return;
         }
@@ -419,14 +453,30 @@ export default function App() {
     return <AuthScreen />;
   }
 
-  // Pairing gate
-  if (!activeCoupleId || !couple) {
+  // Wait for active couple document to resolve on initial load (only when NOT actively pairing)
+  if (!isPairingBusy && activeCoupleId && coupleResolvedId !== activeCoupleId) {
+    return <FullscreenFallback />;
+  }
+
+  // Unified pairing gate so PairingScreen never unmounts/remounts mid-flow
+  if (isPairingBusy || !activeCoupleId || !couple) {
     return (
       <Suspense fallback={<FullscreenFallback />}>
         <PairingScreen
           uid={user.uid}
           defaultName={profile?.displayName || user.displayName || ''}
-          onPaired={() => {}}
+          onPairingStart={() => setIsPairingBusy(true)}
+          onPairingEnd={() => setIsPairingBusy(false)}
+          onPaired={(result: PairingResult) => {
+            setProfile({
+              userId: user.uid,
+              activeCoupleId: result.coupleId,
+              roleInCouple: result.role,
+              displayName: result.displayName,
+            });
+            setCouple(result.couple);
+            setCoupleResolvedId(result.coupleId);
+          }}
         />
       </Suspense>
     );

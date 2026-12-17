@@ -1,1 +1,2 @@
+# Enrutamiento SPA para Cloudflare Pages (las rutas estáticas y /functions/api/* tienen prioridad automática)
 /*  /index.html  200

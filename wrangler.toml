@@ -1,3 +1,19 @@
-name = "a-solas"
+# Configuración optimizada de Cloudflare Pages para la PWA "A Solas"
+# El enrutamiento SPA (dist/_redirects) y las cabeceras de caché (dist/_headers)
+# se copian automáticamente desde public/ durante `npm run build`.
+#
+# Secreto requerido en producción (configúralo en Cloudflare Dashboard o con `wrangler pages secret put GEMINI_API_KEY`):
+#   GEMINI_API_KEY
+
+name = "a-solas-web"
 compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "dist"
+
+[placement]
+mode = "smart"
+
+[vars]
+APP_NAME = "A Solas"
+FIREBASE_PROJECT_ID = "gen-lang-client-0949108782"
+FIREBASE_DATABASE_ID = "ai-studio-android-asolas-62c8ad85-b6e7-49e7-b7e4-955733f6a88a"

@@ -1,32 +1,88 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { HeartHandshake, KeyRound, LogOut } from 'lucide-react';
-import { createCoupleSpace, joinCoupleWithCode } from '../services/coupleService';
+import { createCoupleSpace, joinCoupleWithCode, type PairingResult } from '../services/coupleService';
 import { signOutUser } from '../lib/firebase';
+
+const PENDING_CODE_KEY = 'asolas_pending_invite_code';
 
 interface Props {
   uid: string;
   defaultName: string;
-  onPaired: () => void;
+  onPairingStart?: () => void;
+  onPairingEnd?: () => void;
+  onPaired: (result: PairingResult) => void;
 }
 
-export const PairingScreen: React.FC<Props> = ({ uid, defaultName, onPaired }) => {
+export const PairingScreen: React.FC<Props> = ({
+  uid,
+  defaultName,
+  onPairingStart,
+  onPairingEnd,
+  onPaired,
+}) => {
   const [mode, setMode] = useState<'create' | 'join'>('join');
   const [displayName, setDisplayName] = useState(defaultName || '');
-  const [inviteCode, setInviteCode] = useState('');
+  const [inviteCode, setInviteCode] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('code')?.trim().toUpperCase();
+      if (fromUrl) return fromUrl;
+      return sessionStorage.getItem(PENDING_CODE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (inviteCode.trim()) {
+        sessionStorage.setItem(PENDING_CODE_KEY, inviteCode.trim().toUpperCase());
+      } else {
+        sessionStorage.removeItem(PENDING_CODE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [inviteCode]);
+
+  const formatPairingError = (err: unknown, fallback: string): string => {
+    if (!(err instanceof Error)) return fallback;
+    try {
+      const parsed = JSON.parse(err.message) as { error?: string };
+      if (parsed?.error) {
+        return 'No pudimos completar la vinculación con ese código. Verifica que sea correcto y esté vigente.';
+      }
+    } catch {
+      // Plain error message
+    }
+    return err.message || fallback;
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
+    onPairingStart?.();
     try {
-      await createCoupleSpace(uid, displayName);
-      onPaired();
+      const result = await createCoupleSpace(uid, displayName);
+      try {
+        sessionStorage.removeItem(PENDING_CODE_KEY);
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('code')) {
+          url.searchParams.delete('code');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        }
+      } catch {
+        // Ignore
+      }
+      onPaired(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No pudimos crear el espacio.');
+      setError(formatPairingError(err, 'No pudimos crear el espacio.'));
     } finally {
       setLoading(false);
+      onPairingEnd?.();
     }
   };
 
@@ -34,13 +90,25 @@ export const PairingScreen: React.FC<Props> = ({ uid, defaultName, onPaired }) =
     e.preventDefault();
     setError(null);
     setLoading(true);
+    onPairingStart?.();
     try {
-      await joinCoupleWithCode(uid, displayName, inviteCode);
-      onPaired();
+      const result = await joinCoupleWithCode(uid, displayName, inviteCode);
+      try {
+        sessionStorage.removeItem(PENDING_CODE_KEY);
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('code')) {
+          url.searchParams.delete('code');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        }
+      } catch {
+        // Ignore
+      }
+      onPaired(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No pudimos unirte con ese código.');
+      setError(formatPairingError(err, 'No pudimos unirte con ese código.'));
     } finally {
       setLoading(false);
+      onPairingEnd?.();
     }
   };
 
@@ -112,6 +180,9 @@ export const PairingScreen: React.FC<Props> = ({ uid, defaultName, onPaired }) =
                   type="text"
                   required
                   maxLength={32}
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                   placeholder="EJ. A7K9P2"
