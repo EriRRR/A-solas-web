@@ -11,6 +11,21 @@ import candlesImg from '../assets/images/roulette_romance_candles_1797519681037.
 import silkImg from '../assets/images/roulette_sensory_silk_1797519680861.jpg';
 
 export const REF_PRESET_PREFIX = 'ref_preset:';
+export const SHARED_PHOTO_PREFIX = 'shared_photo:';
+
+export function isSharedPhotoToken(token?: string): boolean {
+  return typeof token === 'string' && token.startsWith(SHARED_PHOTO_PREFIX);
+}
+
+export function extractSharedPhotoId(token: string): string | null {
+  if (!isSharedPhotoToken(token)) return null;
+  const id = token.slice(SHARED_PHOTO_PREFIX.length).trim();
+  return /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : null;
+}
+
+export function makeSharedPhotoToken(photoId: string): string {
+  return `${SHARED_PHOTO_PREFIX}${photoId}`;
+}
 
 export interface ReferencePreset {
   key: string;
@@ -331,6 +346,12 @@ export function extractPresetKey(photoFileNames?: string[]): string | null {
     }
   }
   return null;
+}
+
+export function pickNextPresetKey(currentPresetKey: string): string {
+  const idx = REFERENCE_PRESETS.findIndex((p) => p.key === currentPresetKey);
+  if (idx === -1) return REFERENCE_PRESETS[0].key;
+  return REFERENCE_PRESETS[(idx + 1) % REFERENCE_PRESETS.length].key;
 }
 
 export function stripPresetTokens(photoFileNames?: string[]): string[] {

@@ -74,6 +74,7 @@ async function verifyFirebaseUser(authHeader: string | null): Promise<{ uid: str
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({ idToken }),
       }
     );
@@ -121,6 +122,54 @@ function extractInteractionText(payload: {
   return '[]';
 }
 
+const ALLOWED_OUTPUT_CATEGORIES = [
+  'BDSM',
+  'ROMANTICA',
+  'SENSORIAL',
+  'ROL',
+  'TANTRICO',
+  'FETICHES',
+  'ESCAPADAS',
+] as const;
+
+function parseDiscoveredIdeas(raw: string, requestedCategory: string) {
+  const cleaned = stripJsonFences(raw);
+  const startIdx = cleaned.indexOf('[');
+  const endIdx = cleaned.lastIndexOf(']');
+  const jsonSlice = startIdx !== -1 && endIdx > startIdx ? cleaned.slice(startIdx, endIdx + 1) : cleaned;
+  const parsed = JSON.parse(jsonSlice);
+  if (!Array.isArray(parsed)) return [];
+  const fallbackCat = ALLOWED_OUTPUT_CATEGORIES.includes(
+    requestedCategory as (typeof ALLOWED_OUTPUT_CATEGORIES)[number]
+  )
+    ? requestedCategory
+    : 'ROMANTICA';
+
+  return parsed
+    .slice(0, 4)
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const obj = entry as Record<string, unknown>;
+      const title = typeof obj.title === 'string' ? obj.title.trim().slice(0, 120) : '';
+      const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 600) : '';
+      if (!title || !description) return null;
+      const rawCat = typeof obj.category === 'string' ? obj.category.toUpperCase().trim() : '';
+      const category = ALLOWED_OUTPUT_CATEGORIES.includes(
+        rawCat as (typeof ALLOWED_OUTPUT_CATEGORIES)[number]
+      )
+        ? rawCat
+        : fallbackCat;
+      const intensity =
+        typeof obj.intensity === 'string' && obj.intensity.trim()
+          ? obj.intensity.trim().slice(0, 32)
+          : 'Media';
+      const howToTry = typeof obj.howToTry === 'string' ? obj.howToTry.trim().slice(0, 600) : '';
+      const visualCue = typeof obj.visualCue === 'string' ? obj.visualCue.trim().slice(0, 160) : '';
+      return { title, category, intensity, description, howToTry, visualCue };
+    })
+    .filter(Boolean);
+}
+
 export async function onRequestPost(context: PagesFunctionContext): Promise<Response> {
   const user = await verifyFirebaseUser(context.request.headers.get('authorization'));
   if (!user) {
@@ -161,16 +210,15 @@ export async function onRequestPost(context: PagesFunctionContext): Promise<Resp
   const intensity = typeof body.intensity === 'string' ? body.intensity.slice(0, 40) : 'Media';
   const moodPrompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 300) : '';
   const existingTitles = Array.isArray(body.existingTitles)
-    ? body.existingTitles.filter((t): t is string => typeof t === 'string').slice(0, 20)
+    ? body.existingTitles.filter((t): t is string => typeof t === 'string').slice(0, 12)
     : [];
 
   const userPrompt = [
-    `Genera exactamente 4 propuestas íntimas originales, consensuales y elegantes para una pareja adulta en español.`,
-    `Categoría solicitada: ${category} (${CATEGORY_LABELS[category] ?? category}).`,
-    `Intensidad deseada: ${intensity}.`,
-    moodPrompt ? `Matiz o deseo específico de la pareja: "${moodPrompt}".` : '',
-    existingTitles.length > 0 ? `Evita repetir títulos similares a: ${existingTitles.join(', ')}.` : '',
-    `Cada propuesta debe ser cuidada, respetuosa, enfocada en el consentimiento mutuo y con consejos prácticos claros en "howToTry".`,
+    `Responde SOLO con un arreglo JSON válido (sin markdown ni texto extra) de exactamente 3 propuestas íntimas originales, consensuales y elegantes para una pareja adulta en español latinoamericano.`,
+    `Categoría: ${category} (${CATEGORY_LABELS[category] ?? category}). Intensidad: ${intensity}.`,
+    moodPrompt ? `Preferencia de la pareja: "${moodPrompt}".` : '',
+    existingTitles.length > 0 ? `Evita repetir: ${existingTitles.join(', ')}.` : '',
+    `Cada objeto debe tener exactamente estas llaves en formato breve y claro: "title" (máx 55 caracteres), "category" (BDSM|ROMANTICA|SENSORIAL|ROL|TANTRICO|FETICHES|ESCAPADAS), "intensity" (Suave|Media|Intensa), "description" (1-2 frases), "howToTry" (2 frases prácticas enfocadas en consentimiento), "visualCue" (pista breve de ambiente).`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -184,33 +232,16 @@ export async function onRequestPost(context: PagesFunctionContext): Promise<Resp
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
+        signal: AbortSignal.timeout(45000),
         body: JSON.stringify({
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-3.5-flash-lite',
           input: userPrompt,
           system_instruction:
-            'Eres un curador experto en bienestar íntimo y conexión de pareja. Responde siempre en español elegante, cercano y adulto sin lenguaje vulgar ni explícito agresivo. Usa exclusivamente categorías válidas: BDSM, ROMANTICA, SENSORIAL, ROL, TANTRICO, FETICHES, ESCAPADAS.',
+            'Eres un curador experto en bienestar íntimo y conexión de pareja. Responde siempre en español latinoamericano neutro y natural (nunca uses modismos de España como vosotros, móvil, vale, ordenador o añadir). Devuelve exclusivamente JSON válido.',
           store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string', description: 'Título breve y evocador (máx 60 caracteres).' },
-                  category: {
-                    type: 'string',
-                    description: 'Una de: BDSM, ROMANTICA, SENSORIAL, ROL, TANTRICO, FETICHES, ESCAPADAS',
-                  },
-                  intensity: { type: 'string', description: 'Suave, Media o Intensa' },
-                  description: { type: 'string', description: 'Descripción clara de la experiencia (2-3 frases).' },
-                  howToTry: { type: 'string', description: 'Guía práctica paso a paso enfocada en consentimiento y ambiente.' },
-                  visualCue: { type: 'string', description: 'Breve pista estética o sensorial de ambiente (ej. luz tenue, música lenta).' },
-                },
-                required: ['title', 'category', 'intensity', 'description', 'howToTry', 'visualCue'],
-              },
-            },
+          generation_config: {
+            thinking_level: 'minimal',
+            max_output_tokens: 600,
           },
         }),
       }
@@ -241,12 +272,23 @@ export async function onRequestPost(context: PagesFunctionContext): Promise<Resp
       steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
     };
     const rawText = extractInteractionText(payload);
-    const parsed = JSON.parse(rawText);
-    return jsonResponse({ items: Array.isArray(parsed) ? parsed : [] }, 200);
-  } catch {
+    const items = parseDiscoveredIdeas(rawText, category);
+    if (items.length === 0) {
+      return jsonResponse(
+        { error: 'La IA no devolvió propuestas legibles en este intento. Prueba de nuevo.' },
+        502
+      );
+    }
+    return jsonResponse({ items }, 200);
+  } catch (err) {
+    const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     return jsonResponse(
-      { error: 'No pudimos conectar con el curador IA en este momento. Intenta de nuevo.' },
-      502
+      {
+        error: isTimeout
+          ? 'La consulta tardó demasiado. Revisa tu conexión e intenta de nuevo.'
+          : 'No pudimos conectar con el curador IA en este momento. Intenta de nuevo.',
+      },
+      isTimeout ? 504 : 502
     );
   }
 }

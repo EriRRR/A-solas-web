@@ -8,6 +8,7 @@ import {
   Heart,
   Lock,
   Plus,
+  Search,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
@@ -22,6 +23,7 @@ import {
   addFavoriteFantasy,
   addPrivateFantasy,
   deleteSubcollectionDoc,
+  persistPhotosForSubmission,
   updateFantasy,
   upsertPoseStatus,
 } from '../../services/coupleService';
@@ -99,14 +101,21 @@ export const FantasiasTab: React.FC<Props> = ({
   const [fPhotos, setFPhotos] = useState<CompressedPhotoResult[]>([]);
   const [savingFantasy, setSavingFantasy] = useState(false);
   const [archivedPrivateIds, setArchivedPrivateIds] = useState<Record<string, boolean>>({});
+  const [fantasySearch, setFantasySearch] = useState('');
+  const [fantasyMoodFilter, setFantasyMoodFilter] = useState<'ALL' | FantasyMood>('ALL');
+  const [fantasyStateFilter, setFantasyStateFilter] = useState<'ALL' | 'MATCHED' | 'SECRET' | 'PENDING'>('ALL');
 
   // Poses state
   const [poseFilter, setPoseFilter] = useState<'ALL' | PoseCategory>('ALL');
+  const [poseSearch, setPoseSearch] = useState('');
+  const [poseStateFilter, setPoseStateFilter] = useState<'ALL' | 'PENDING' | 'DONE' | 'LIKED'>('ALL');
   const [editingPoseNotesId, setEditingPoseNotesId] = useState<string | null>(null);
   const [poseNoteDraft, setPoseNoteDraft] = useState('');
 
   // Favoritas state
   const [favCategory, setFavCategory] = useState<FavoriteCategory>('ALL');
+  const [favSearch, setFavSearch] = useState('');
+  const [favIntensityFilter, setFavIntensityFilter] = useState<'ALL' | 'Suave' | 'Media' | 'Intensa'>('ALL');
   const [couponCreatedForId, setCouponCreatedForId] = useState<string | null>(null);
   const [showAddFavorite, setShowAddFavorite] = useState(false);
   const [favTitle, setFavTitle] = useState('');
@@ -134,15 +143,61 @@ export const FantasiasTab: React.FC<Props> = ({
     return map;
   }, [poseStatuses]);
 
+  const filteredFantasies = useMemo(() => {
+    const q = fantasySearch.trim().toLowerCase();
+    return fantasies.filter((f) => {
+      if (fantasyMoodFilter !== 'ALL' && f.mood !== fantasyMoodFilter) return false;
+      if (fantasyStateFilter === 'MATCHED' && !f.matched) return false;
+      if (fantasyStateFilter === 'SECRET' && !f.secretMode) return false;
+      if (fantasyStateFilter === 'PENDING') {
+        const myInt = myRole === 'PARTNER_ONE' ? f.partnerOneInterest : f.partnerTwoInterest;
+        if (myInt !== 'PENDING') return false;
+      }
+      if (q) {
+        const isCreator = f.userId === uid;
+        const myInt = myRole === 'PARTNER_ONE' ? f.partnerOneInterest : f.partnerTwoInterest;
+        const hideDetails = f.secretMode && !f.matched && !isCreator && myInt !== 'YES';
+        if (hideDetails) return false;
+        const hay = `${f.title} ${f.scenario || ''} ${f.mood}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [fantasies, fantasySearch, fantasyMoodFilter, fantasyStateFilter, myRole, uid]);
+
   const filteredPoses = useMemo(() => {
-    if (poseFilter === 'ALL') return POSES_CATALOG;
-    return POSES_CATALOG.filter((p) => p.category === poseFilter);
-  }, [poseFilter]);
+    const q = poseSearch.trim().toLowerCase();
+    return POSES_CATALOG.filter((p) => {
+      if (poseFilter !== 'ALL' && p.category !== poseFilter) return false;
+      const st = poseStatusMap.get(p.id);
+      if (poseStateFilter === 'DONE' && !st?.done) return false;
+      if (poseStateFilter === 'PENDING' && st?.done) return false;
+      if (poseStateFilter === 'LIKED' && st?.preference !== 'LIKED') return false;
+      if (q) {
+        const hay = `${p.name} ${p.description} ${p.tip} ${p.category}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [poseFilter, poseSearch, poseStateFilter, poseStatusMap]);
 
   const filteredFavorites = useMemo(() => {
-    if (favCategory === 'ALL') return favorites;
-    return favorites.filter((f) => f.category === favCategory);
-  }, [favorites, favCategory]);
+    const q = favSearch.trim().toLowerCase();
+    return favorites.filter((f) => {
+      if (favCategory !== 'ALL' && f.category !== favCategory) return false;
+      if (
+        favIntensityFilter !== 'ALL' &&
+        (f.intensity || '').toLowerCase() !== favIntensityFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = `${f.title} ${f.description} ${f.howToTry || ''} ${f.visualCue || ''} ${f.category}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [favorites, favCategory, favSearch, favIntensityFilter]);
 
   const sharedTitles = useMemo(
     () => new Set(fantasies.map((f) => f.title.trim().toLowerCase())),
@@ -169,6 +224,7 @@ export const FantasiasTab: React.FC<Props> = ({
     if (!fTitle.trim()) return;
     setSavingFantasy(true);
     try {
+      const savedTokens = await persistPhotosForSubmission(fPhotos, coupleId, uid);
       await addFantasy(coupleId, uid, {
         title: fTitle,
         scenario: fScenario,
@@ -177,11 +233,7 @@ export const FantasiasTab: React.FC<Props> = ({
         partnerTwoInterest: myRole === 'PARTNER_TWO' ? 'YES' : 'PENDING',
         secretMode: fSecret,
         matched: false,
-        photoFileNames: mergePhotoAndPreset(
-          fPhotos.map((p) => p.fileName),
-          fPresetKey,
-          4
-        ),
+        photoFileNames: mergePhotoAndPreset(savedTokens, fPresetKey, 4),
       });
       setFTitle('');
       setFScenario('');
@@ -228,7 +280,7 @@ export const FantasiasTab: React.FC<Props> = ({
     setAiError(null);
     setAiLoading(true);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 60000);
     try {
       if (typeof auth.authStateReady === 'function') {
         await auth.authStateReady();
@@ -273,7 +325,7 @@ export const FantasiasTab: React.FC<Props> = ({
       setAiResults(Array.isArray(data.items) ? data.items : []);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setAiError('La consulta tardó demasiado. Comprueba tu conexión e inténtalo de nuevo.');
+        setAiError('La consulta tardó demasiado. Revisa tu conexión e intenta de nuevo.');
       } else {
         setAiError(err instanceof Error ? err.message : 'Error consultando al curador IA.');
       }
@@ -301,6 +353,7 @@ export const FantasiasTab: React.FC<Props> = ({
     if (!favTitle.trim() || !favDescription.trim()) return;
     setSavingFavorite(true);
     try {
+      const savedTokens = await persistPhotosForSubmission(favPhotos, coupleId, uid);
       await addFavoriteFantasy(coupleId, uid, {
         title: favTitle,
         category: favFormCategory === 'ALL' ? 'ROMANTICA' : favFormCategory,
@@ -308,11 +361,7 @@ export const FantasiasTab: React.FC<Props> = ({
         description: favDescription,
         howToTry: favHowToTry,
         visualCue: favVisualCue,
-        photoFileNames: mergePhotoAndPreset(
-          favPhotos.map((p) => p.fileName),
-          favPresetKey,
-          4
-        ),
+        photoFileNames: mergePhotoAndPreset(savedTokens, favPresetKey, 4),
       });
       setFavTitle('');
       setFavDescription('');
@@ -393,20 +442,97 @@ export const FantasiasTab: React.FC<Props> = ({
               className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>Añadir</span>
+              <span>Agregar</span>
             </button>
           </div>
 
+          {fantasies.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--as-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={fantasySearch}
+                  onChange={(e) => setFantasySearch(e.target.value)}
+                  placeholder="Buscar fantasías compartidas..."
+                  className="w-full min-h-[42px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-10 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+                />
+                {fantasySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setFantasySearch('')}
+                    aria-label="Limpiar búsqueda"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[var(--as-muted)]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {[
+                  { id: 'ALL', label: 'Todas' },
+                  { id: 'MATCHED', label: 'Coincidencias' },
+                  { id: 'PENDING', label: 'Por votar' },
+                  { id: 'SECRET', label: 'Secretas' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFantasyStateFilter(opt.id as typeof fantasyStateFilter)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                      fantasyStateFilter === opt.id
+                        ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
+                        : 'border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-muted)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <span aria-hidden="true" className="text-[var(--as-border)] px-0.5">|</span>
+                {(['ALL', 'SUAVE', 'APASIONADA', 'ATREVIDA', 'ROL', 'LUGAR'] as const).map((mood) => (
+                  <button
+                    key={mood}
+                    type="button"
+                    onClick={() => setFantasyMoodFilter(mood)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                      fantasyMoodFilter === mood
+                        ? 'border-[var(--as-gold)] bg-[var(--as-elevated)] text-[var(--as-gold)]'
+                        : 'border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-muted)]'
+                    }`}
+                  >
+                    {mood === 'ALL' ? 'Cualquier tono' : mood.charAt(0) + mood.slice(1).toLowerCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {fantasies.length === 0 ? (
             <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-2">
-              <p className="font-display text-xl">El baúl secreto está vacío</p>
+              <p className="font-display text-xl">El espacio secreto está vacío</p>
               <p className="text-xs text-[var(--as-muted)]">
                 Propón una fantasía o activa el modo secreto para descubrir coincidencias sin presión.
               </p>
             </div>
+          ) : filteredFantasies.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 text-center space-y-2.5">
+              <p className="text-sm font-medium text-[var(--as-text)]">No hay fantasías con ese filtro</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setFantasySearch('');
+                  setFantasyMoodFilter('ALL');
+                  setFantasyStateFilter('ALL');
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-medium text-[var(--as-gold)]"
+              >
+                Limpiar filtros
+              </button>
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {fantasies.map((f) => {
+              {filteredFantasies.map((f) => {
                 const myInterest = myRole === 'PARTNER_ONE' ? f.partnerOneInterest : f.partnerTwoInterest;
                 const partnerInterest = myRole === 'PARTNER_ONE' ? f.partnerTwoInterest : f.partnerOneInterest;
                 const isCreator = f.userId === uid;
@@ -461,10 +587,14 @@ export const FantasiasTab: React.FC<Props> = ({
                           details={f.scenario}
                           category={f.mood}
                           photoFileNames={f.photoFileNames}
+                          coupleId={coupleId}
                         />
                         {f.scenario && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{f.scenario}</p>}
                         {stripPresetTokens(f.photoFileNames).length > 1 && (
-                          <LazyPhotoStrip fileNames={stripPresetTokens(f.photoFileNames).slice(1)} />
+                          <LazyPhotoStrip
+                            fileNames={stripPresetTokens(f.photoFileNames).slice(1)}
+                            coupleId={coupleId}
+                          />
                         )}
                       </>
                     )}
@@ -537,9 +667,49 @@ export const FantasiasTab: React.FC<Props> = ({
       {/* 2. POSES */}
       {activeSubTab === 'poses' && (
         <div className="space-y-4">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--as-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={poseSearch}
+              onChange={(e) => setPoseSearch(e.target.value)}
+              placeholder="Buscar pose por nombre o consejo..."
+              className="w-full min-h-[42px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-10 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+            />
+            {poseSearch && (
+              <button
+                type="button"
+                onClick={() => setPoseSearch('')}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[var(--as-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
             {[
               { id: 'ALL', label: 'Todas' },
+              { id: 'PENDING', label: 'Pendientes' },
+              { id: 'DONE', label: 'Hechas' },
+              { id: 'LIKED', label: 'Gustan' },
+            ].map((st) => (
+              <button
+                key={st.id}
+                onClick={() => setPoseStateFilter(st.id as typeof poseStateFilter)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                  poseStateFilter === st.id
+                    ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
+                    : 'border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-muted)]'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+            <span aria-hidden="true" className="text-[var(--as-border)] px-0.5">|</span>
+            {[
+              { id: 'ALL', label: 'Todas cat.' },
               { id: 'CONEXION', label: 'Conexión' },
               { id: 'CLASICAS', label: 'Clásicas' },
               { id: 'PROFUNDAS', label: 'Profundas' },
@@ -548,7 +718,7 @@ export const FantasiasTab: React.FC<Props> = ({
               <button
                 key={cat.id}
                 onClick={() => setPoseFilter(cat.id as 'ALL' | PoseCategory)}
-                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                className={`min-h-[36px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
                   poseFilter === cat.id
                     ? 'border-[var(--as-gold)] bg-[var(--as-elevated)] text-[var(--as-gold)]'
                     : 'border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-muted)]'
@@ -558,6 +728,23 @@ export const FantasiasTab: React.FC<Props> = ({
               </button>
             ))}
           </div>
+
+          {filteredPoses.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 text-center space-y-2.5">
+              <p className="text-sm font-medium text-[var(--as-text)]">No encontramos poses con ese filtro</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setPoseSearch('');
+                  setPoseFilter('ALL');
+                  setPoseStateFilter('ALL');
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-medium text-[var(--as-gold)]"
+              >
+                Limpiar filtros
+              </button>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredPoses.map((pose) => {
@@ -644,7 +831,7 @@ export const FantasiasTab: React.FC<Props> = ({
                             preference: pref === 'DISLIKED' ? 'NONE' : 'DISLIKED',
                           })
                         }
-                        aria-label="No nos va"
+                        aria-label="No nos gusta"
                         className={`min-w-[40px] min-h-[38px] rounded-lg border flex items-center justify-center transition-colors ${
                           pref === 'DISLIKED'
                             ? 'border-[var(--as-crimson-bright)] bg-[var(--as-elevated)] text-[var(--as-crimson-bright)]'
@@ -683,7 +870,7 @@ export const FantasiasTab: React.FC<Props> = ({
                         }}
                         className="text-[11px] text-[var(--as-subtle)] hover:text-[var(--as-text)] text-left w-full truncate"
                       >
-                        {status?.notes ? `Nota: ${status.notes}` : '+ Añadir nota de pareja'}
+                        {status?.notes ? `Nota: ${status.notes}` : '+ Agregar nota de pareja'}
                       </button>
                     )}
                   </div>
@@ -709,11 +896,48 @@ export const FantasiasTab: React.FC<Props> = ({
               className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>Añadir</span>
+              <span>Agregar</span>
             </button>
           </div>
 
+          {favorites.length > 0 && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--as-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={favSearch}
+                onChange={(e) => setFavSearch(e.target.value)}
+                placeholder="Buscar en favoritas..."
+                className="w-full min-h-[42px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-10 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+              />
+              {favSearch && (
+                <button
+                  type="button"
+                  onClick={() => setFavSearch('')}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[var(--as-muted)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            {(['ALL', 'Suave', 'Media', 'Intensa'] as const).map((lvl) => (
+              <button
+                key={lvl}
+                onClick={() => setFavIntensityFilter(lvl)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                  favIntensityFilter === lvl
+                    ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
+                    : 'border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-muted)]'
+                }`}
+              >
+                {lvl === 'ALL' ? 'Toda intensidad' : lvl}
+              </button>
+            ))}
+            <span aria-hidden="true" className="text-[var(--as-border)] px-0.5">|</span>
             {FAVORITE_CATEGORIES.map((c) => (
               <button
                 key={c.id}
@@ -729,11 +953,26 @@ export const FantasiasTab: React.FC<Props> = ({
             ))}
           </div>
 
-          {filteredFavorites.length === 0 ? (
+          {favorites.length > 0 && filteredFavorites.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 text-center space-y-2.5">
+              <p className="text-sm font-medium text-[var(--as-text)]">No hay favoritas con ese filtro</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setFavSearch('');
+                  setFavCategory('ALL');
+                  setFavIntensityFilter('ALL');
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-medium text-[var(--as-gold)]"
+              >
+                Limpiar filtros
+              </button>
+            </div>
+          ) : filteredFavorites.length === 0 ? (
             <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-3">
               <p className="font-display text-xl">Aún no hay favoritas guardadas</p>
               <p className="text-xs text-[var(--as-muted)]">
-                Añade una favorita manual o explora &ldquo;Descubrir IA&rdquo; para guardar experiencias y convertirlas en cupones.
+                Agrega una favorita manual o explora &ldquo;Descubrir IA&rdquo; para guardar experiencias y convertirlas en cupones.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
@@ -741,7 +980,7 @@ export const FantasiasTab: React.FC<Props> = ({
                   className="min-h-[42px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-4 py-2 text-xs font-semibold text-[var(--as-text)] inline-flex items-center gap-2"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Añadir favorita</span>
+                  <span>Agregar favorita</span>
                 </button>
                 <button
                   onClick={() => onChangeSubTab('descubrir')}
@@ -765,6 +1004,7 @@ export const FantasiasTab: React.FC<Props> = ({
                       details={`${fav.description} ${fav.visualCue || ''}`}
                       category={fav.category}
                       photoFileNames={fav.photoFileNames}
+                      coupleId={coupleId}
                     />
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -797,7 +1037,10 @@ export const FantasiasTab: React.FC<Props> = ({
                       <p className="text-[11px] text-[var(--as-subtle)]">Ambiente: {fav.visualCue}</p>
                     )}
                     {stripPresetTokens(fav.photoFileNames).length > 1 && (
-                      <LazyPhotoStrip fileNames={stripPresetTokens(fav.photoFileNames).slice(1)} />
+                      <LazyPhotoStrip
+                        fileNames={stripPresetTokens(fav.photoFileNames).slice(1)}
+                        coupleId={coupleId}
+                      />
                     )}
                   </div>
 
@@ -1013,12 +1256,13 @@ export const FantasiasTab: React.FC<Props> = ({
               title={fTitle}
               details={fScenario}
               category={fMood}
+              coupleId={coupleId}
               selectedPresetKey={fPresetKey}
               onSelectPresetKey={setFPresetKey}
               newPhotos={fPhotos}
             />
 
-            <PhotoAttachmentInput photos={fPhotos} onChange={setFPhotos} maxPhotos={4} />
+            <PhotoAttachmentInput photos={fPhotos} onChange={setFPhotos} maxPhotos={4} allowShared />
 
             <button
               type="submit"
@@ -1137,12 +1381,13 @@ export const FantasiasTab: React.FC<Props> = ({
               title={favTitle}
               details={`${favDescription} ${favVisualCue}`}
               category={favFormCategory}
+              coupleId={coupleId}
               selectedPresetKey={favPresetKey}
               onSelectPresetKey={setFavPresetKey}
               newPhotos={favPhotos}
             />
 
-            <PhotoAttachmentInput photos={favPhotos} onChange={setFavPhotos} maxPhotos={4} />
+            <PhotoAttachmentInput photos={favPhotos} onChange={setFavPhotos} maxPhotos={4} allowShared />
 
             <button
               type="submit"

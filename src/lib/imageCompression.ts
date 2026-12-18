@@ -5,6 +5,8 @@ export interface CompressedPhotoResult {
   compressedBytes: number;
   width: number;
   height: number;
+  visibility?: 'local' | 'shared';
+  contentType?: 'image/webp' | 'image/jpeg' | 'image/png';
 }
 
 const DB_NAME = 'asolas_media_cache';
@@ -65,6 +67,12 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function normalizeMime(mime?: string): 'image/webp' | 'image/jpeg' | 'image/png' {
+  if (mime === 'image/webp') return 'image/webp';
+  if (mime === 'image/png') return 'image/png';
+  return 'image/jpeg';
+}
+
 /**
  * Comprime una imagen en el navegador preservando alta nitidez visual
  * (WebP adaptativo hasta 1440px, calidad perceptual >= 0.82).
@@ -100,7 +108,7 @@ export async function compressImageWithoutQualityLoss(
     blob = await canvasToBlob(canvas, 'image/jpeg', quality);
   }
 
-  const activeMime = blob?.type || 'image/jpeg';
+  const activeMime = normalizeMime(blob?.type);
   while (blob && blob.size > maxTargetBytes && quality > 0.78) {
     quality = Number((quality - 0.04).toFixed(2));
     const next = await canvasToBlob(canvas, activeMime, quality);
@@ -125,7 +133,74 @@ export async function compressImageWithoutQualityLoss(
     compressedBytes: blob.size,
     width: targetW,
     height: targetH,
+    visibility: 'local',
+    contentType: activeMime,
   };
+}
+
+/**
+ * Asegura que una foto marcada como compartida quepa de forma segura dentro
+ * del límite de Firestore (< 340,000 caracteres base64) conservando nitidez.
+ */
+export async function compressForSharedUpload(
+  photo: CompressedPhotoResult,
+  maxDataUrlLen = 320000
+): Promise<{ dataUrl: string; contentType: 'image/webp' | 'image/jpeg' | 'image/png' }> {
+  if (photo.dataUrl.length <= maxDataUrlLen) {
+    return {
+      dataUrl: photo.dataUrl,
+      contentType: normalizeMime(photo.contentType),
+    };
+  }
+
+  const resp = await fetch(photo.dataUrl);
+  const rawBlob = await resp.blob();
+  const bitmap = await createImageBitmap(rawBlob);
+
+  const dims = [1080, 900, 760, 620];
+  let lastDataUrl = photo.dataUrl;
+  let lastMime: 'image/webp' | 'image/jpeg' | 'image/png' = normalizeMime(photo.contentType);
+
+  try {
+    for (const maxDim of dims) {
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, w, h);
+
+      let quality = 0.8;
+      let blob = await canvasToBlob(canvas, 'image/webp', quality);
+      if (!blob || blob.type !== 'image/webp') {
+        blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+      }
+      const mime = normalizeMime(blob?.type);
+      lastMime = mime;
+
+      while (blob && quality >= 0.56) {
+        const candidate = await blobToDataUrl(blob);
+        lastDataUrl = candidate;
+        if (candidate.length <= maxDataUrlLen) {
+          return { dataUrl: candidate, contentType: mime };
+        }
+        quality = Number((quality - 0.08).toFixed(2));
+        blob = await canvasToBlob(canvas, mime, quality);
+      }
+    }
+  } finally {
+    bitmap.close();
+  }
+
+  if (lastDataUrl.length > 355000) {
+    throw new Error('La imagen compartida pesa demasiado. Elige otra foto o déjala como solo local.');
+  }
+  return { dataUrl: lastDataUrl, contentType: lastMime };
 }
 
 export function formatBytes(bytes: number): string {

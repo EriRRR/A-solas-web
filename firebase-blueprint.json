@@ -136,6 +136,21 @@
       },
       "required": ["userId", "title", "mood"]
     },
+    "PrivateWishlistItem": {
+      "title": "PrivateWishlistItem",
+      "description": "Deseo estrictamente personal de cada usuario, invisible para la pareja y conservado aunque se vincule o desvincule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "category": { "type": "string", "enum": ["ROMANCE", "JUEGOS", "LUGARES", "SENSORIAL", "FANTASIAS", "OTRO"] },
+        "completed": { "type": "boolean" },
+        "completedCount": { "type": "integer" },
+        "photoFileNames": { "type": "array" }
+      },
+      "required": ["userId", "title", "category", "completed", "completedCount"]
+    },
     "FavoriteFantasy": {
       "title": "FavoriteFantasy",
       "description": "Fantasía guardada o descubierta con guía de cómo probarla.",
@@ -234,9 +249,12 @@
         "senderRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
         "recipientRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
         "kind": { "type": "string", "enum": ["TEXT", "VOICE"] },
-        "textBody": { "type": "string", "maxLength": 1200 },
+        "textBody": { "type": "string", "maxLength": 2800 },
         "audioBase64": { "type": "string", "maxLength": 650000 },
         "audioDurationSec": { "type": "integer" },
+        "audioMimeType": { "type": "string", "maxLength": 80 },
+        "encrypted": { "type": "boolean" },
+        "hasPassphrase": { "type": "boolean" },
         "destructAfterRead": { "type": "boolean" },
         "ttlHours": { "type": "integer" },
         "expiresAtMillis": { "type": "integer" },
@@ -253,7 +271,9 @@
         "userId": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
         "artist": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "addedByRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] }
+        "addedByRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "youtubeId": { "type": "string", "maxLength": 32 },
+        "youtubeUrl": { "type": "string", "maxLength": 240 }
       },
       "required": ["coupleId", "userId", "title", "artist", "addedByRole"]
     },
@@ -275,6 +295,38 @@
         "acknowledgedBySender": { "type": "boolean" }
       },
       "required": ["coupleId", "userId", "senderRole", "recipientRole", "signalType", "title", "replyStatus", "acknowledgedBySender"]
+    },
+    "SharedPhoto": {
+      "title": "SharedPhoto",
+      "description": "Foto comprimida compartida dentro del espacio de pareja.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 360000 },
+        "contentType": { "type": "string", "enum": ["image/webp", "image/jpeg", "image/png"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["coupleId", "userId", "dataUrl", "contentType", "fileName"]
+    },
+    "MatchVote": {
+      "title": "MatchVote",
+      "description": "Voto privado individual por deseo, fantasía o pose; solo se revela coincidencia si ambos eligen YES.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voterRole": { "type": "string", "enum": ["PARTNER_ONE", "PARTNER_TWO"] },
+        "targetType": { "type": "string", "enum": ["WISH", "FANTASY", "POSE"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "vote": { "type": "string", "enum": ["YES", "MAYBE", "PASS"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["coupleId", "userId", "voterRole", "targetType", "targetId", "targetTitle", "vote"]
     }
   },
   "firestore": {
@@ -285,6 +337,10 @@
     "/users/{userId}/privateFantasies/{fantasyId}": {
       "schema": { "$ref": "#/entities/PrivateFantasy" },
       "description": "Espacio personal de fantasías privadas de cada usuario, independiente del vínculo de pareja."
+    },
+    "/users/{userId}/privateWishlist/{itemId}": {
+      "schema": { "$ref": "#/entities/PrivateWishlistItem" },
+      "description": "Lista de deseos estrictamente personal de cada usuario, invisible para la pareja."
     },
     "/coupleInvites/{inviteCode}": {
       "schema": { "$ref": "#/entities/CoupleInvite" },
@@ -341,6 +397,14 @@
     "/couples/{coupleId}/intimateSignals/{signalId}": {
       "schema": { "$ref": "#/entities/IntimateSignal" },
       "description": "Señales en casa en tiempo real."
+    },
+    "/couples/{coupleId}/sharedPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/SharedPhoto" },
+      "description": "Fotos comprimidas marcadas como compartidas entre ambos integrantes."
+    },
+    "/couples/{coupleId}/matchVotes/{voteId}": {
+      "schema": { "$ref": "#/entities/MatchVote" },
+      "description": "Votos privados de coincidencia para deseos, fantasías y poses."
     }
   }
 }

@@ -40,7 +40,7 @@ function toDateKey(ms: number): string {
 function formatDateKeyLabel(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   if (!y || !m || !d) return dateKey;
-  return new Date(y, m - 1, d).toLocaleDateString('es-ES', {
+  return new Date(y, m - 1, d).toLocaleDateString('es-419', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -228,7 +228,7 @@ export const HistorialTab: React.FC<Props> = ({
     }
   };
 
-  const monthLabel = cursor.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  const monthLabel = cursor.toLocaleDateString('es-419', { month: 'long', year: 'numeric' });
   const partnerRole: InitiatorRole = myRole === 'PARTNER_ONE' ? 'PARTNER_TWO' : 'PARTNER_ONE';
 
   return (
@@ -363,7 +363,7 @@ export const HistorialTab: React.FC<Props> = ({
                 {selectedDay ? 'Sin registros en esta fecha' : 'Aún no hay encuentros registrados'}
               </p>
               <p className="text-xs text-[var(--as-muted)]">
-                Guarda un encuentro en segundos con fecha, valoración y complementos usados.
+                Guarda un encuentro en segundos con fecha, calificación y accesorios usados.
               </p>
               <button
                 type="button"
@@ -387,7 +387,7 @@ export const HistorialTab: React.FC<Props> = ({
                         <span className="text-[var(--as-gold)] font-medium">{log.category}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-num">
-                          {new Date(log.occurredAtMillis).toLocaleDateString('es-ES')}
+                          {new Date(log.occurredAtMillis).toLocaleDateString('es-419')}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>
@@ -422,7 +422,7 @@ export const HistorialTab: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1" aria-label={`Puntuación ${log.rating} de 5`}>
+                  <div className="flex items-center gap-1" aria-label={`Calificación ${log.rating} de 5`}>
                     {[1, 2, 3, 4, 5].map((s) => (
                       <Star
                         key={s}
@@ -435,7 +435,7 @@ export const HistorialTab: React.FC<Props> = ({
 
                   {log.accessories && log.accessories.length > 0 && (
                     <p className="text-xs text-[var(--as-muted)] leading-relaxed break-words">
-                      <span className="text-[var(--as-gold)] font-medium">Complementos:</span>{' '}
+                      <span className="text-[var(--as-gold)] font-medium">Accesorios:</span>{' '}
                       {log.accessories.join(' · ')}
                     </p>
                   )}
@@ -551,7 +551,7 @@ export const HistorialTab: React.FC<Props> = ({
             <div className="space-y-2 pt-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--as-text)]">
-                  ¿Usaron juguetes, trajes o complementos?
+                  ¿Usaron juguetes, trajes o accesorios?
                 </span>
                 {accessories.length > 0 && (
                   <span className="text-[11px] text-[var(--as-gold)] font-mono-num">
@@ -594,7 +594,7 @@ export const HistorialTab: React.FC<Props> = ({
                       handleAddCustomAccessory();
                     }
                   }}
-                  placeholder="+ Otro complemento (ej. hielo, antifaz...)"
+                  placeholder="+ Otro accesorio (ej. hielo, antifaz...)"
                   className="flex-1 min-w-0 min-h-[40px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)] placeholder:text-[var(--as-subtle)]"
                 />
                 <button
@@ -603,7 +603,7 @@ export const HistorialTab: React.FC<Props> = ({
                   disabled={!customAccessory.trim()}
                   className="min-h-[40px] px-3 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] hover:border-[var(--as-gold)] text-xs font-medium text-[var(--as-text)] disabled:opacity-50 shrink-0"
                 >
-                  Añadir
+                  Agregar
                 </button>
               </div>
             </div>
@@ -635,7 +635,7 @@ export const HistorialTab: React.FC<Props> = ({
               </div>
 
               <div className="flex items-center justify-between">
-                <span className="text-xs text-[var(--as-muted)]">Valoración</span>
+                <span className="text-xs text-[var(--as-muted)]">Calificación</span>
                 <div className="flex items-center gap-1">
                   {[1, 2, 3, 4, 5].map((s) => (
                     <button

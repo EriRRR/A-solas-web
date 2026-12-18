@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { ArchiveRestore, HeartHandshake, KeyRound, Lock, LogOut, RotateCcw } from 'lucide-react';
+import { ArchiveRestore, HeartHandshake, Info, KeyRound, Lock, LogOut, RotateCcw, Trash2 } from 'lucide-react';
 import {
   createCoupleSpace,
+  deleteUserAccountData,
   joinCoupleWithCode,
   reopenOwnSpace,
   type PairingResult,
 } from '../services/coupleService';
 import { discoverAndRecoverBestSpace } from '../services/recoveryService';
-import { signOutUser } from '../lib/firebase';
+import {
+  deleteCurrentFirebaseUser,
+  ensureRecentSignInForDeletion,
+  signOutUser,
+} from '../lib/firebase';
 import type { PrivateFantasy } from '../types/asolas';
 import { PrivateFantasiesPanel } from './PrivateFantasiesPanel';
 
@@ -21,6 +26,7 @@ interface Props {
   onPairingStart?: () => void;
   onPairingEnd?: () => void;
   onPaired: (result: PairingResult) => void;
+  onAccountDeleted?: () => void;
 }
 
 export const PairingScreen: React.FC<Props> = ({
@@ -31,6 +37,7 @@ export const PairingScreen: React.FC<Props> = ({
   onPairingStart,
   onPairingEnd,
   onPaired,
+  onAccountDeleted,
 }) => {
   const [screenView, setScreenView] = useState<'pair' | 'privadas'>('pair');
   const [mode, setMode] = useState<'create' | 'join'>('join');
@@ -49,6 +56,9 @@ export const PairingScreen: React.FC<Props> = ({
   const [recovering, setRecovering] = useState(false);
   const [recoveryInfo, setRecoveryInfo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!displayName && defaultName) {
@@ -170,6 +180,26 @@ export const PairingScreen: React.FC<Props> = ({
     } finally {
       setRecovering(false);
       onPairingEnd?.();
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deletingAccount || loading) return;
+    setDeleteError(null);
+    setDeletingAccount(true);
+    try {
+      await ensureRecentSignInForDeletion();
+      await deleteUserAccountData(uid, null, ownCoupleId);
+      await deleteCurrentFirebaseUser();
+      clearPendingCode();
+      onAccountDeleted?.();
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : 'No pudimos eliminar la cuenta en este momento. Inténtalo de nuevo.'
+      );
+      setDeletingAccount(false);
     }
   };
 
@@ -347,17 +377,76 @@ export const PairingScreen: React.FC<Props> = ({
                 </p>
               )}
             </div>
+
+            <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-4 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--as-gold)]">
+                <Info className="w-4 h-4 shrink-0" />
+                <span>¿Cómo se vinculan 2 cuentas que ya existen?</span>
+              </div>
+              <p className="text-xs text-[var(--as-muted)] leading-relaxed">
+                Si ambos ya iniciaron sesión, uno entra a su espacio guardado (o toca &ldquo;Crear espacio nuevo&rdquo;) para copiar su código, y el otro ingresa ese código aquí en &ldquo;Tengo un código&rdquo; o dentro de Ajustes &gt; Emparejamiento. Tus fantasías de &ldquo;Mis privadas&rdquo; siempre viajan contigo.
+              </p>
+            </div>
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => signOutUser()}
-          className="w-full min-h-[44px] text-xs text-[var(--as-muted)] hover:text-[var(--as-text)] flex items-center justify-center gap-2"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>Cambiar de cuenta Google</span>
-        </button>
+        <div className="space-y-3 pt-1">
+          <button
+            type="button"
+            onClick={() => signOutUser()}
+            className="w-full min-h-[44px] text-xs text-[var(--as-muted)] hover:text-[var(--as-text)] flex items-center justify-center gap-2"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Cambiar de cuenta Google</span>
+          </button>
+
+          {!confirmDeleteAccount ? (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDeleteAccount(true);
+                setDeleteError(null);
+              }}
+              className="w-full min-h-[44px] rounded-xl border border-[var(--as-crimson)]/40 bg-[var(--as-card)] hover:border-[var(--as-crimson-bright)] text-xs font-medium text-[var(--as-crimson-bright)] flex items-center justify-center gap-2"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Eliminar mi cuenta</span>
+            </button>
+          ) : (
+            <div className="rounded-2xl border border-[var(--as-crimson)]/50 bg-[var(--as-card)] p-4 space-y-3">
+              <p className="text-xs text-[var(--as-text)] leading-relaxed">
+                Esta acción es permanente. Se eliminará tu cuenta de A Solas, tus fantasías privadas y tus espacios guardados como titular.
+              </p>
+              {deleteError && (
+                <p className="text-xs text-[var(--as-crimson-bright)] bg-[var(--as-crimson-deep)]/20 border border-[var(--as-crimson)]/40 rounded-lg px-3 py-2">
+                  {deleteError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={handleConfirmDeleteAccount}
+                  className="min-h-[44px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-4 py-2 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deletingAccount ? 'Eliminando...' : 'Sí, eliminar mi cuenta'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => {
+                    setConfirmDeleteAccount(false);
+                    setDeleteError(null);
+                  }}
+                  className="min-h-[44px] rounded-xl border border-[var(--as-border)] px-3.5 py-2 text-xs text-[var(--as-muted)] hover:text-[var(--as-text)]"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

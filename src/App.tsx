@@ -12,6 +12,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
+import { DiscreetNoticeToast, type DiscreetNotice } from './components/DiscreetNoticeToast';
 import { SignalBanner } from './components/SignalBanner';
 import type { FantasySubTab } from './components/tabs/FantasiasTab';
 import type { PlanesSubTab } from './components/tabs/PlanesTab';
@@ -38,11 +39,13 @@ import type {
   FlashMessage,
   IntimateSignal,
   MainTab,
+  MatchVote,
   NextTimePost,
   PanicModeType,
   PlaylistTrack,
   PoseStatus,
   PrivateFantasy,
+  PrivateWishlistItem,
   ThemeAppearance,
   UserProfile,
   WishlistItem,
@@ -88,6 +91,16 @@ const PlaylistModal = lazy(() =>
 );
 const RouletteModal = lazy(() =>
   import('./components/modals/RouletteModal').then((m) => ({ default: m.RouletteModal }))
+);
+const ImportSoloSpaceModal = lazy(() =>
+  import('./components/modals/ImportSoloSpaceModal').then((m) => ({
+    default: m.ImportSoloSpaceModal,
+  }))
+);
+const MatchModal = lazy(() =>
+  import('./components/modals/MatchModal').then((m) => ({
+    default: m.MatchModal,
+  }))
 );
 
 const THEME_KEY = 'asolas_theme';
@@ -137,7 +150,9 @@ export default function App() {
   const [flashMessages, setFlashMessages] = useState<FlashMessage[]>([]);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
   const [intimateSignals, setIntimateSignals] = useState<IntimateSignal[]>([]);
+  const [matchVotes, setMatchVotes] = useState<MatchVote[]>([]);
   const [privateFantasies, setPrivateFantasies] = useState<PrivateFantasy[]>([]);
+  const [privateWishlistItems, setPrivateWishlistItems] = useState<PrivateWishlistItem[]>([]);
   const rememberedOwnCoupleRef = useRef<string | null>(null);
   const autoRecoveryDoneRef = useRef(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
@@ -164,6 +179,26 @@ export default function App() {
   const [showFlashModal, setShowFlashModal] = useState(false);
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
   const [showRouletteModal, setShowRouletteModal] = useState(false);
+  const [showImportSoloModal, setShowImportSoloModal] = useState(false);
+  const [showMatchModal, setShowMatchModal] = useState(false);
+  const [discreetNotice, setDiscreetNotice] = useState<DiscreetNotice | null>(null);
+
+  const noticeBaselineRef = useRef<{
+    coupleId: string;
+    startedAt: number;
+    seen: Record<string, Set<string>>;
+    initialized: Record<string, boolean>;
+    dailyPartnerAnswered: Map<string, boolean>;
+    knownMutualMatchKeys: Set<string>;
+  }>({
+    coupleId: '',
+    startedAt: 0,
+    seen: {},
+    initialized: {},
+    dailyPartnerAnswered: new Map(),
+    knownMutualMatchKeys: new Set(),
+  });
+  const myRoleRef = useRef<ActiveRole>('PARTNER_ONE');
 
   const [theme, setTheme] = useState<ThemeAppearance>(() => {
     const saved = localStorage.getItem(THEME_KEY);
@@ -358,6 +393,36 @@ export default function App() {
     return unsub;
   }, [authReady, uid]);
 
+  // Subscribe to strictly personal private wishlist (/users/{uid}/privateWishlist)
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setPrivateWishlistItems([]);
+      return;
+    }
+    const subPath = `users/${uid}/privateWishlist`;
+    const q = query(
+      collection(db, 'users', uid, 'privateWishlist'),
+      where('userId', '==', uid),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setPrivateWishlistItems(
+          snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PrivateWishlistItem)
+        );
+      },
+      (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setPrivateWishlistItems([]);
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, subPath);
+      }
+    );
+    return unsub;
+  }, [authReady, uid]);
+
   // Ensure existing owner couples are remembered in ownCoupleId & local cache so nothing is ever lost
   useEffect(() => {
     if (!authReady || !uid || !couple || !profile) return;
@@ -425,6 +490,157 @@ export default function App() {
 
     const unsubs: Array<() => void> = [];
 
+    if (noticeBaselineRef.current.coupleId !== activeCoupleId) {
+      noticeBaselineRef.current = {
+        coupleId: activeCoupleId,
+        startedAt: Date.now(),
+        seen: {},
+        initialized: {},
+        dailyPartnerAnswered: new Map(),
+        knownMutualMatchKeys: new Set(),
+      };
+    }
+
+    const inspectForDiscreetNotice = (subName: string, docs: Array<{ id: string }>) => {
+      const base = noticeBaselineRef.current;
+      if (base.coupleId !== activeCoupleId) return;
+      if (!base.seen[subName]) {
+        base.seen[subName] = new Set<string>();
+      }
+      const seenSet = base.seen[subName];
+      const role = myRoleRef.current;
+      const isInitialOrWarmup =
+        !base.initialized[subName] || Date.now() - base.startedAt < 1800;
+
+      if (subName === 'matchVotes') {
+        const mvDocs = docs as MatchVote[];
+        const myYes = new Set<string>();
+        const partnerYes = new Set<string>();
+        for (const v of mvDocs) {
+          if (v.vote !== 'YES') continue;
+          const k = `${v.targetType}:${v.targetId}`;
+          if (v.userId === uid) myYes.add(k);
+          else partnerYes.add(k);
+        }
+        let foundNewMutual = false;
+        for (const k of myYes) {
+          if (partnerYes.has(k) && !base.knownMutualMatchKeys.has(k)) {
+            base.knownMutualMatchKeys.add(k);
+            if (!isInitialOrWarmup) {
+              foundNewMutual = true;
+            }
+          }
+        }
+        base.initialized[subName] = true;
+        if (foundNewMutual) {
+          setDiscreetNotice({
+            id: `match-${Date.now()}`,
+            label: '¡Hay una nueva coincidencia mutua en A Solas!',
+            actionLabel: 'Ver',
+            onAction: () => setShowMatchModal(true),
+          });
+        }
+        return;
+      }
+
+      if (subName === 'dailyQuestions') {
+        const today = getTodayKey();
+        const dqDocs = docs as DailyQuestion[];
+        for (const q of dqDocs) {
+          const partnerDone =
+            role === 'PARTNER_ONE' ? Boolean(q.partnerTwoAnswered) : Boolean(q.partnerOneAnswered);
+          const prevDone = base.dailyPartnerAnswered.get(q.id);
+          if (!isInitialOrWarmup && q.dayKey === today && partnerDone && prevDone === false) {
+            setDiscreetNotice({
+              id: `daily-${q.id}-${Date.now()}`,
+              label: 'Tu pareja respondió la carta del día',
+              actionLabel: 'Ver',
+              onAction: () => setShowDailyModal(true),
+            });
+          }
+          base.dailyPartnerAnswered.set(q.id, partnerDone);
+        }
+        base.initialized[subName] = true;
+        return;
+      }
+
+      const newlyAdded: Array<{ id: string }> = [];
+      for (const d of docs) {
+        if (!seenSet.has(d.id)) {
+          seenSet.add(d.id);
+          if (!isInitialOrWarmup) {
+            newlyAdded.push(d);
+          }
+        }
+      }
+      base.initialized[subName] = true;
+
+      if (newlyAdded.length === 0) return;
+
+      if (subName === 'intimateSignals') {
+        const incoming = (newlyAdded as IntimateSignal[]).find(
+          (s) => s.recipientRole === role && s.replyStatus === 'PENDING'
+        );
+        if (incoming) {
+          setDiscreetNotice({
+            id: `sig-${incoming.id}`,
+            label: 'Hay una nueva señal pendiente en A Solas',
+            actionLabel: 'Ver',
+            onAction: () => setShowSignalsModal(true),
+          });
+        }
+      } else if (subName === 'flashMessages') {
+        const now = Date.now();
+        const incoming = (newlyAdded as FlashMessage[]).find(
+          (m) => m.recipientRole === role && !m.openedByRecipient && m.expiresAtMillis > now
+        );
+        if (incoming) {
+          setDiscreetNotice({
+            id: `flash-${incoming.id}`,
+            label: 'Llegó un mensaje nuevo en Modo Destello',
+            actionLabel: 'Ver',
+            onAction: () => setShowFlashModal(true),
+          });
+        }
+      } else if (subName === 'wishlistItems') {
+        const incoming = (newlyAdded as WishlistItem[]).find((w) => w.userId && w.userId !== uid);
+        if (incoming) {
+          setDiscreetNotice({
+            id: `wish-${incoming.id}`,
+            label: 'Hay una novedad compartida en A Solas',
+            actionLabel: 'Ver',
+            onAction: () => navigateTab('lista'),
+          });
+        }
+      } else if (subName === 'fantasies') {
+        const incoming = (newlyAdded as Fantasy[]).find((f) => f.userId && f.userId !== uid);
+        if (incoming) {
+          setDiscreetNotice({
+            id: `fan-${incoming.id}`,
+            label: 'Hay una novedad compartida en A Solas',
+            actionLabel: 'Ver',
+            onAction: () => {
+              setFantasySubTab('compartidas');
+              navigateTab('fantasias');
+            },
+          });
+        }
+      } else if (subName === 'nextTimePosts') {
+        const incoming = (newlyAdded as NextTimePost[]).find((p) => p.userId && p.userId !== uid);
+        if (incoming) {
+          setDiscreetNotice({
+            id: `plan-${incoming.id}`,
+            label: 'Hay una novedad compartida en A Solas',
+            actionLabel: 'Ver',
+            onAction: () => {
+              setPlanesSubTab('propuestas');
+              navigateTab('planes');
+            },
+          });
+        }
+      }
+    };
+
     const bindSub = <T extends { id: string }>(
       subName: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
@@ -436,7 +652,9 @@ export default function App() {
         onSnapshot(
           q,
           (snap) => {
-            setter(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T));
+            const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T);
+            setter(list);
+            inspectForDiscreetNotice(subName, list);
           },
           (err) => {
             if ((err as { code?: string })?.code === 'permission-denied') {
@@ -454,10 +672,13 @@ export default function App() {
     bindSub<DailyQuestion>('dailyQuestions', setDailyQuestions, 30);
     bindSub<FlashMessage>('flashMessages', setFlashMessages, 50);
     bindSub<IntimateSignal>('intimateSignals', setIntimateSignals, 25);
+    bindSub<MatchVote>('matchVotes', setMatchVotes, 250);
 
     // Tab-deferred listeners (attached once user opens the section)
-    if (visitedTabs.fantasias) {
+    if (visitedTabs.fantasias || showMatchModal) {
       bindSub<Fantasy>('fantasies', setFantasies);
+    }
+    if (visitedTabs.fantasias) {
       bindSub<FavoriteFantasy>('favoriteFantasies', setFavoriteFantasies);
       bindSub<PoseStatus>('poseStatuses', setPoseStatuses);
     }
@@ -489,7 +710,41 @@ export default function App() {
     visitedTabs.historial,
     visitedTabs.config,
     openedPlaylist,
+    showMatchModal,
+    navigateTab,
   ]);
+
+  useEffect(() => {
+    if (!discreetNotice) return;
+    const timer = window.setTimeout(() => setDiscreetNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [discreetNotice]);
+
+  const resetCoupleSubcollections = useCallback(() => {
+    setWishlistItems([]);
+    setNextTimePosts([]);
+    setActivityLogs([]);
+    setFantasies([]);
+    setFavoriteFantasies([]);
+    setAgreements([]);
+    setPoseStatuses([]);
+    setCoupons([]);
+    setDailyQuestions([]);
+    setFlashMessages([]);
+    setPlaylistTracks([]);
+    setIntimateSignals([]);
+    setMatchVotes([]);
+    setVisitedTabs({
+      lista: true,
+      fantasias: false,
+      planes: false,
+      historial: false,
+      config: false,
+    });
+    setOpenedPlaylist(false);
+    setActiveTab('lista');
+    prevTabIndexRef.current = 0;
+  }, []);
 
   const handleUnlinkCouple = useCallback(async () => {
     if (!couple || !uid) return;
@@ -510,32 +765,56 @@ export default function App() {
             }
           : prev
       );
-      setWishlistItems([]);
-      setNextTimePosts([]);
-      setActivityLogs([]);
-      setFantasies([]);
-      setFavoriteFantasies([]);
-      setAgreements([]);
-      setPoseStatuses([]);
-      setCoupons([]);
-      setDailyQuestions([]);
-      setFlashMessages([]);
-      setPlaylistTracks([]);
-      setIntimateSignals([]);
-      setVisitedTabs({
-        lista: true,
-        fantasias: false,
-        planes: false,
-        historial: false,
-        config: false,
-      });
-      setOpenedPlaylist(false);
-      setActiveTab('lista');
-      prevTabIndexRef.current = 0;
+      resetCoupleSubcollections();
     } finally {
       setIsUnlinking(false);
     }
-  }, [couple, uid]);
+  }, [couple, uid, resetCoupleSubcollections]);
+
+  const handleJoinedFromConfig = useCallback(
+    (result: PairingResult) => {
+      if (!uid) return;
+      const previousOwnCoupleId =
+        profile?.ownCoupleId ||
+        (couple && (couple.ownerUid === uid || couple.partnerOneUid === uid) ? couple.id : undefined);
+      resetCoupleSubcollections();
+      setDiscreetNotice(null);
+      setProfile((prev) => ({
+        userId: uid,
+        activeCoupleId: result.coupleId,
+        roleInCouple: result.role,
+        displayName: result.displayName,
+        ownCoupleId:
+          result.role === 'PARTNER_ONE'
+            ? result.coupleId
+            : prev?.ownCoupleId ||
+              (couple && (couple.ownerUid === uid || couple.partnerOneUid === uid) ? couple.id : undefined),
+      }));
+      setCouple(result.couple);
+      setCoupleResolvedId(result.coupleId);
+      setRecoveryNotice(
+        '¡Vinculados! Ya comparten este espacio. Tus fantasías privadas y tu espacio guardado anterior siguen intactos.'
+      );
+      if (result.role === 'PARTNER_TWO' && previousOwnCoupleId && previousOwnCoupleId !== result.coupleId) {
+        setShowImportSoloModal(true);
+      }
+    },
+    [uid, couple, profile?.ownCoupleId, resetCoupleSubcollections]
+  );
+
+  const handleAccountDeleted = useCallback(() => {
+    setUser(null);
+    setProfile(null);
+    setCouple(null);
+    setCoupleResolvedId(null);
+    setPrivateFantasies([]);
+    setPinCode(null);
+    setUnlocked(true);
+    setRecoveryNotice(null);
+    setDiscreetNotice(null);
+    setShowImportSoloModal(false);
+    resetCoupleSubcollections();
+  }, [resetCoupleSubcollections]);
 
   const myRole: ActiveRole = useMemo(() => {
     if (!couple || !uid) return 'PARTNER_ONE';
@@ -543,6 +822,27 @@ export default function App() {
     if (couple.partnerTwoUid === uid) return 'PARTNER_TWO';
     return profile?.roleInCouple === 'PARTNER_TWO' ? 'PARTNER_TWO' : 'PARTNER_ONE';
   }, [couple, uid, profile?.roleInCouple]);
+
+  useEffect(() => {
+    myRoleRef.current = myRole;
+  }, [myRole]);
+
+  const existingWishTitles = useMemo(
+    () => new Set(wishlistItems.map((i) => i.title.trim().toLowerCase())),
+    [wishlistItems]
+  );
+  const existingFantasyTitles = useMemo(
+    () => new Set(fantasies.map((i) => i.title.trim().toLowerCase())),
+    [fantasies]
+  );
+  const existingFavoriteTitles = useMemo(
+    () => new Set(favoriteFantasies.map((i) => i.title.trim().toLowerCase())),
+    [favoriteFantasies]
+  );
+  const existingAgreementTitles = useMemo(
+    () => new Set(agreements.map((i) => i.title.trim().toLowerCase())),
+    [agreements]
+  );
 
   const myName = useMemo(() => {
     if (!couple) return profile?.displayName || 'Tú';
@@ -577,6 +877,23 @@ export default function App() {
     return myRole === 'PARTNER_ONE' ? docToday.partnerOneAnswered : docToday.partnerTwoAnswered;
   }, [dailyQuestions, myRole]);
 
+  const mutualMatchCount = useMemo(() => {
+    if (!uid) return 0;
+    const myYes = new Set<string>();
+    const partnerYes = new Set<string>();
+    for (const v of matchVotes) {
+      if (v.vote !== 'YES') continue;
+      const key = `${v.targetType}:${v.targetId}`;
+      if (v.userId === uid) myYes.add(key);
+      else partnerYes.add(key);
+    }
+    let count = 0;
+    for (const k of myYes) {
+      if (partnerYes.has(k)) count++;
+    }
+    return count;
+  }, [matchVotes, uid]);
+
   // Panic screen overrides everything immediately
   if (isPanicActive) {
     return (
@@ -590,7 +907,12 @@ export default function App() {
   if (pinCode && !unlocked) {
     return (
       <Suspense fallback={<FullscreenFallback />}>
-        <PinLockScreen expectedPin={pinCode} onUnlock={() => setUnlocked(true)} />
+        <PinLockScreen
+          expectedPin={pinCode}
+          userEmail={user?.email ?? null}
+          onUnlock={() => setUnlocked(true)}
+          onResetPin={handleSetPin}
+        />
       </Suspense>
     );
   }
@@ -622,6 +944,9 @@ export default function App() {
           onPairingStart={() => setIsPairingBusy(true)}
           onPairingEnd={() => setIsPairingBusy(false)}
           onPaired={(result: PairingResult) => {
+            const previousOwnCoupleId = profile?.ownCoupleId;
+            resetCoupleSubcollections();
+            setDiscreetNotice(null);
             setProfile((prev) => ({
               userId: user.uid,
               activeCoupleId: result.coupleId,
@@ -632,7 +957,15 @@ export default function App() {
             }));
             setCouple(result.couple);
             setCoupleResolvedId(result.coupleId);
+            if (
+              result.role === 'PARTNER_TWO' &&
+              previousOwnCoupleId &&
+              previousOwnCoupleId !== result.coupleId
+            ) {
+              setShowImportSoloModal(true);
+            }
           }}
+          onAccountDeleted={handleAccountDeleted}
         />
       </Suspense>
     );
@@ -745,6 +1078,7 @@ export default function App() {
                   myName={myName}
                   partnerName={partnerName}
                   items={wishlistItems}
+                  privateItems={privateWishlistItems}
                   unreadSignalsCount={unreadSignalsCount}
                   unreadFlashCount={unreadFlashCount}
                   dailyAnsweredByMe={dailyAnsweredByMe}
@@ -756,6 +1090,8 @@ export default function App() {
                     setShowPlaylistModal(true);
                   }}
                   onOpenRoulette={() => setShowRouletteModal(true)}
+                  matchCount={mutualMatchCount}
+                  onOpenMatch={() => setShowMatchModal(true)}
                   onGoToCoupons={() => {
                     setPlanesSubTab('cupones');
                     navigateTab('planes');
@@ -794,6 +1130,14 @@ export default function App() {
                   posts={nextTimePosts}
                   coupons={coupons}
                   wishlistItems={wishlistItems}
+                  onPlanLoggedToHistory={() => {
+                    setDiscreetNotice({
+                      id: `plan-done-${Date.now()}`,
+                      label: 'Plan marcado como cumplido y guardado en historial',
+                      actionLabel: 'Ver historial',
+                      onAction: () => navigateTab('historial'),
+                    });
+                  }}
                 />
               )}
 
@@ -814,6 +1158,7 @@ export default function App() {
                   couple={couple}
                   uid={user.uid}
                   myRole={myRole}
+                  ownCoupleId={profile?.ownCoupleId}
                   agreements={agreements}
                   theme={theme}
                   onChangeTheme={setTheme}
@@ -824,6 +1169,7 @@ export default function App() {
                   onTriggerPanic={() => setIsPanicActive(true)}
                   onUnlinkCouple={handleUnlinkCouple}
                   onRecoveredSpace={(result, itemCount) => {
+                    resetCoupleSubcollections();
                     setProfile((prev) => ({
                       userId: user.uid,
                       activeCoupleId: result.coupleId,
@@ -838,6 +1184,13 @@ export default function App() {
                       `Espacio recuperado con ${itemCount} elementos guardados y respaldado en Privadas.`
                     );
                   }}
+                  onJoinedCouple={handleJoinedFromConfig}
+                  onOpenImportSolo={
+                    profile?.ownCoupleId && profile.ownCoupleId !== couple.id
+                      ? () => setShowImportSoloModal(true)
+                      : undefined
+                  }
+                  onAccountDeleted={handleAccountDeleted}
                 />
               )}
             </Suspense>
@@ -932,13 +1285,57 @@ export default function App() {
             coupleId={couple.id}
             uid={user.uid}
             myRole={myRole}
+            myName={myName}
+            partnerName={partnerName}
             wishlistItems={wishlistItems}
             poseStatuses={poseStatuses}
             favorites={favoriteFantasies}
             onClose={() => setShowRouletteModal(false)}
           />
         )}
+
+        {showMatchModal && (
+          <MatchModal
+            coupleId={couple.id}
+            uid={user.uid}
+            myRole={myRole}
+            partnerName={partnerName}
+            wishlistItems={wishlistItems}
+            fantasies={fantasies}
+            matchVotes={matchVotes}
+            onClose={() => setShowMatchModal(false)}
+          />
+        )}
+
+        {showImportSoloModal &&
+          profile?.ownCoupleId &&
+          profile.ownCoupleId !== couple.id && (
+            <ImportSoloSpaceModal
+              fromCoupleId={profile.ownCoupleId}
+              toCoupleId={couple.id}
+              uid={user.uid}
+              myRole={myRole}
+              existingWishTitles={existingWishTitles}
+              existingFantasyTitles={existingFantasyTitles}
+              existingFavoriteTitles={existingFavoriteTitles}
+              existingAgreementTitles={existingAgreementTitles}
+              onImported={(count) => {
+                setShowImportSoloModal(false);
+                setRecoveryNotice(
+                  count > 0
+                    ? `Importamos ${count} elementos de tu espacio anterior a este espacio compartido.`
+                    : 'No se agregaron elementos nuevos.'
+                );
+              }}
+              onClose={() => setShowImportSoloModal(false)}
+            />
+          )}
       </Suspense>
+
+      <DiscreetNoticeToast
+        notice={discreetNotice}
+        onDismiss={() => setDiscreetNotice(null)}
+      />
     </div>
   );
 }

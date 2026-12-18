@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { CalendarClock, Check, Gift, MessageSquareHeart, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { CalendarCheck2, CalendarClock, Check, Gift, History, MessageSquareHeart, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
 import type {
   ActiveRole,
   Coupon,
+  InitiatorRole,
   NextTimePost,
   PlanKind,
   VoteState,
@@ -11,6 +12,7 @@ import type {
 import {
   addCoupon,
   addNextTimePost,
+  completePlanToHistory,
   deleteSubcollectionDoc,
   redeemCouponAndCreatePlan,
   updateNextTimePost,
@@ -29,6 +31,7 @@ interface Props {
   posts: NextTimePost[];
   coupons: Coupon[];
   wishlistItems: WishlistItem[];
+  onPlanLoggedToHistory?: (planTitle: string) => void;
 }
 
 const PLAN_KIND_LABELS: Record<PlanKind, string> = {
@@ -37,6 +40,28 @@ const PLAN_KIND_LABELS: Record<PlanKind, string> = {
   SPECIAL_ACTIVITY: 'Actividad especial',
   WISHLIST_PICK: 'De la lista',
 };
+
+const PLAN_TO_CATEGORY: Record<PlanKind, string> = {
+  ROMANTIC_DATE: 'ROMANCE',
+  UPCOMING_PLAN: 'ROMANCE',
+  SPECIAL_ACTIVITY: 'SENSORIAL',
+  WISHLIST_PICK: 'ROMANCE',
+};
+
+const PRESET_ACCESSORIES = [
+  'Juguetes',
+  'Esposas / ataduras',
+  'Trajes / lencería',
+  'Venda de ojos',
+  'Aceites / velas',
+  'Lubricante',
+  'Dados / cartas',
+];
+
+function todayDateInput(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 const VOTE_LABELS: Record<VoteState, string> = {
   PENDING: 'Pendiente',
@@ -56,6 +81,7 @@ export const PlanesTab: React.FC<Props> = ({
   posts,
   coupons,
   wishlistItems,
+  onPlanLoggedToHistory,
 }) => {
   const [showAddPlan, setShowAddPlan] = useState(false);
   const [editingPlan, setEditingPlan] = useState<NextTimePost | null>(null);
@@ -78,6 +104,70 @@ export const PlanesTab: React.FC<Props> = ({
 
   const [reactingPostId, setReactingPostId] = useState<string | null>(null);
   const [reactionDraft, setReactionDraft] = useState('');
+
+  // Complete plan -> Historial modal state
+  const [completeTarget, setCompleteTarget] = useState<NextTimePost | null>(null);
+  const [logTitle, setLogTitle] = useState('');
+  const [logDate, setLogDate] = useState(todayDateInput);
+  const [logCategory, setLogCategory] = useState('ROMANCE');
+  const [logRating, setLogRating] = useState(5);
+  const [logInitiatedBy, setLogInitiatedBy] = useState<InitiatorRole>('BOTH');
+  const [logAccessories, setLogAccessories] = useState<string[]>([]);
+  const [logNotes, setLogNotes] = useState('');
+  const [completingPlan, setCompletingPlan] = useState(false);
+
+  const openCompletePlanModal = (post: NextTimePost) => {
+    setCompleteTarget(post);
+    setLogTitle(post.title);
+    setLogDate(todayDateInput());
+    setLogCategory(PLAN_TO_CATEGORY[post.planKind] || 'ROMANCE');
+    setLogRating(5);
+    setLogInitiatedBy('BOTH');
+    setLogAccessories([]);
+    setLogNotes('');
+  };
+
+  const handleToggleLogAccessory = (acc: string) => {
+    setLogAccessories((prev) =>
+      prev.includes(acc) ? prev.filter((a) => a !== acc) : [...prev, acc]
+    );
+  };
+
+  const handleCompletePlanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!completeTarget || !logTitle.trim() || completingPlan) return;
+    setCompletingPlan(true);
+    try {
+      const [y, m, d] = logDate.split('-').map(Number);
+      const occurredAtMillis =
+        y && m && d ? new Date(y, m - 1, d, 21, 0, 0).getTime() : Date.now();
+      const firstMentionId = completeTarget.mentionedItemIds?.[0] || '';
+      const matchedWish = firstMentionId
+        ? wishlistItems.find((w) => w.id === firstMentionId)
+        : undefined;
+      await completePlanToHistory(
+        coupleId,
+        uid,
+        completeTarget,
+        {
+          title: logTitle.trim().slice(0, 140),
+          category: logCategory,
+          rating: logRating,
+          initiatedBy: logInitiatedBy,
+          occurredAtMillis,
+          notes: logNotes.trim().slice(0, 1000),
+          accessories: logAccessories,
+          linkedItemId: matchedWish?.id || '',
+        },
+        Boolean(matchedWish)
+      );
+      const doneTitle = logTitle.trim();
+      setCompleteTarget(null);
+      onPlanLoggedToHistory?.(doneTitle);
+    } finally {
+      setCompletingPlan(false);
+    }
+  };
 
   const openCreatePlanModal = () => {
     setEditingPlan(null);
@@ -344,7 +434,7 @@ export const PlanesTab: React.FC<Props> = ({
                             maxLength={240}
                             value={reactionDraft}
                             onChange={(e) => setReactionDraft(e.target.value)}
-                            placeholder="Añade una reacción o nota breve..."
+                            placeholder="Agrega una reacción o nota breve..."
                             className="flex-1 min-h-[36px] rounded-lg border border-[var(--as-border)] bg-[var(--as-elevated)] px-2.5 text-xs text-[var(--as-text)]"
                           />
                           <button
@@ -369,8 +459,24 @@ export const PlanesTab: React.FC<Props> = ({
                           }}
                           className="text-[11px] text-[var(--as-subtle)] hover:text-[var(--as-text)] text-left"
                         >
-                          {post.partnerReaction ? 'Editar reacción' : '+ Añadir reacción rápida'}
+                          {post.partnerReaction ? 'Editar reacción' : '+ Agregar reacción rápida'}
                         </button>
+                      )}
+
+                      {post.status === 'ACTIVE' ? (
+                        <button
+                          type="button"
+                          onClick={() => openCompletePlanModal(post)}
+                          className="w-full min-h-[40px] rounded-xl border border-[var(--as-gold)]/55 bg-[var(--as-elevated)] hover:border-[var(--as-gold)] px-3 text-xs font-semibold text-[var(--as-gold)] flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <CalendarCheck2 className="w-4 h-4" />
+                          <span>Marcar cumplido y guardar en historial</span>
+                        </button>
+                      ) : (
+                        <p className="text-[11px] text-[var(--as-gold)] flex items-center gap-1.5 pt-0.5">
+                          <History className="w-3.5 h-3.5" />
+                          <span>Plan marcado como realizado</span>
+                        </p>
                       )}
                     </div>
                   </article>
@@ -401,7 +507,7 @@ export const PlanesTab: React.FC<Props> = ({
             <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-2">
               <p className="font-display text-xl">No hay cupones todavía</p>
               <p className="text-xs text-[var(--as-muted)]">
-                Crea un vale especial para tu pareja o regala uno desde tus Fantasías Favoritas.
+                Crea un cupón especial para tu pareja o regala uno desde tus Fantasías Favoritas.
               </p>
             </div>
           ) : (
@@ -578,7 +684,7 @@ export const PlanesTab: React.FC<Props> = ({
               maxLength={140}
               value={cTitle}
               onChange={(e) => setCTitle(e.target.value)}
-              placeholder="Ej. Vale por masaje de 30 minutos"
+              placeholder="Ej. Cupón por masaje de 30 minutos"
               className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 text-sm text-[var(--as-text)]"
             />
             <input
@@ -644,6 +750,173 @@ export const PlanesTab: React.FC<Props> = ({
               className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] text-sm font-semibold text-white"
             >
               {redeeming ? 'Canjeando...' : 'Confirmar canje y crear plan'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Complete Plan -> Historial */}
+      {completeTarget && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !completingPlan) setCompleteTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <form
+            onSubmit={handleCompletePlanSubmit}
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 pb-safe space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-2xl font-semibold text-[var(--as-text)]">
+                  Registrar en historial
+                </h3>
+                <p className="text-xs text-[var(--as-muted)] mt-0.5">
+                  Marca este plan como cumplido y guarda el recuerdo en su calendario.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={completingPlan}
+                onClick={() => setCompleteTarget(null)}
+                aria-label="Cerrar"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--as-muted)] shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Título</label>
+              <input
+                type="text"
+                required
+                maxLength={140}
+                value={logTitle}
+                onChange={(e) => setLogTitle(e.target.value)}
+                className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 text-sm text-[var(--as-text)]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1.5">
+                <label className="text-xs text-[var(--as-muted)]">Fecha</label>
+                <input
+                  type="date"
+                  required
+                  value={logDate}
+                  onChange={(e) => setLogDate(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs text-[var(--as-muted)]">Categoría</label>
+                <select
+                  value={logCategory}
+                  onChange={(e) => setLogCategory(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3 text-xs text-[var(--as-text)]"
+                >
+                  <option value="ROMANCE">Romance</option>
+                  <option value="SENSORIAL">Sensorial</option>
+                  <option value="JUEGOS">Juegos</option>
+                  <option value="LUGARES">Lugares</option>
+                  <option value="FANTASIAS">Fantasías</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Calificación</label>
+              <div className="flex items-center gap-1.5">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setLogRating(star)}
+                    aria-label={`${star} estrellas`}
+                    className="min-w-[44px] min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] flex items-center justify-center"
+                  >
+                    <Star
+                      className={`w-5 h-5 ${
+                        star <= logRating
+                          ? 'text-[var(--as-gold)] fill-[var(--as-gold)]'
+                          : 'text-[var(--as-subtle)]'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">¿Quién tomó la iniciativa?</label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 'BOTH', label: 'Ambos' },
+                  { id: myRole, label: 'Yo' },
+                  {
+                    id: myRole === 'PARTNER_ONE' ? 'PARTNER_TWO' : 'PARTNER_ONE',
+                    label: partnerName,
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setLogInitiatedBy(opt.id as InitiatorRole)}
+                    className={`min-h-[38px] px-2 rounded-lg text-xs font-medium border truncate ${
+                      logInitiatedBy === opt.id
+                        ? 'bg-[var(--as-crimson)] border-[var(--as-crimson)] text-white'
+                        : 'border-[var(--as-border)] text-[var(--as-muted)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Accesorios usados (opcional)</label>
+              <div className="flex flex-wrap gap-1.5">
+                {PRESET_ACCESSORIES.map((acc) => {
+                  const active = logAccessories.includes(acc);
+                  return (
+                    <button
+                      key={acc}
+                      type="button"
+                      onClick={() => handleToggleLogAccessory(acc)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                        active
+                          ? 'border-[var(--as-gold)] bg-[var(--as-elevated)] text-[var(--as-gold)]'
+                          : 'border-[var(--as-border)] bg-[var(--as-bg)] text-[var(--as-muted)]'
+                      }`}
+                    >
+                      {acc}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[var(--as-muted)]">Nota breve (opcional)</label>
+              <textarea
+                rows={2}
+                maxLength={1000}
+                value={logNotes}
+                onChange={(e) => setLogNotes(e.target.value)}
+                placeholder="¿Qué fue lo mejor del momento?"
+                className="w-full rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 py-2.5 text-sm text-[var(--as-text)] resize-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={completingPlan}
+              className="w-full min-h-[48px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] text-sm font-semibold text-white disabled:opacity-60"
+            >
+              {completingPlan ? 'Guardando...' : 'Confirmar y guardar en historial'}
             </button>
           </form>
         </div>

@@ -67,6 +67,33 @@ service cloud.firestore {
         (data.activeCoupleId == null || (data.activeCoupleId is string && data.activeCoupleId.size() <= 128)) &&
         data.roleInCouple in ['NONE', 'PARTNER_ONE', 'PARTNER_TWO'] &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        isOptionalString(data, 'ownCoupleId', 128) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidPrivateFantasy(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'mood']) &&
+        data.keys().hasOnly(['userId', 'title', 'scenario', 'mood', 'photoFileNames', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'scenario', 1200) &&
+        data.mood in ['SUAVE', 'APASIONADA', 'ATREVIDA', 'ROL', 'LUGAR'] &&
+        isOptionalStringList(data, 'photoFileNames', 10, 120) &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidPrivateWishlistItem(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'category', 'completed', 'completedCount']) &&
+        data.keys().hasOnly(['userId', 'title', 'notes', 'category', 'completed', 'completedCount', 'photoFileNames', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        isOptionalString(data, 'notes', 800) &&
+        data.category in ['ROMANCE', 'JUEGOS', 'LUGARES', 'SENSORIAL', 'FANTASIAS', 'OTRO'] &&
+        data.completed is bool &&
+        data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 10000 &&
+        isOptionalStringList(data, 'photoFileNames', 10, 120) &&
         (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
         (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
     }
@@ -137,7 +164,7 @@ service cloud.firestore {
 
     function isValidActivityLog(data, coupleId) {
       return data.keys().hasAll(['coupleId', 'userId', 'title', 'category', 'rating', 'initiatedBy', 'occurredAtMillis']) &&
-        data.keys().hasOnly(['coupleId', 'userId', 'title', 'notes', 'linkedItemId', 'category', 'rating', 'initiatedBy', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'notes', 'linkedItemId', 'category', 'rating', 'initiatedBy', 'occurredAtMillis', 'accessories', 'createdAt', 'updatedAt']) &&
         data.coupleId == coupleId &&
         data.userId is string && data.userId.size() <= 128 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
@@ -147,6 +174,7 @@ service cloud.firestore {
         data.rating is int && data.rating >= 1 && data.rating <= 5 &&
         data.initiatedBy in ['PARTNER_ONE', 'PARTNER_TWO', 'BOTH'] &&
         data.occurredAtMillis is int && data.occurredAtMillis > 0 &&
+        isOptionalStringList(data, 'accessories', 15, 60) &&
         (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
         (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
     }
@@ -253,15 +281,18 @@ service cloud.firestore {
 
     function isValidFlashMessage(data, coupleId) {
       return data.keys().hasAll(['coupleId', 'userId', 'senderRole', 'recipientRole', 'kind', 'destructAfterRead', 'ttlHours', 'expiresAtMillis', 'openedByRecipient']) &&
-        data.keys().hasOnly(['coupleId', 'userId', 'senderRole', 'recipientRole', 'kind', 'textBody', 'audioBase64', 'audioDurationSec', 'destructAfterRead', 'ttlHours', 'expiresAtMillis', 'openedByRecipient', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'senderRole', 'recipientRole', 'kind', 'textBody', 'audioBase64', 'audioDurationSec', 'audioMimeType', 'encrypted', 'hasPassphrase', 'destructAfterRead', 'ttlHours', 'expiresAtMillis', 'openedByRecipient', 'createdAt', 'updatedAt']) &&
         data.coupleId == coupleId &&
         data.userId is string && data.userId.size() <= 128 &&
         data.senderRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
         data.recipientRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
         data.kind in ['TEXT', 'VOICE'] &&
-        isOptionalString(data, 'textBody', 1200) &&
+        isOptionalString(data, 'textBody', 2800) &&
         isOptionalString(data, 'audioBase64', 650000) &&
         isOptionalInt(data, 'audioDurationSec', 0, 180) &&
+        isOptionalString(data, 'audioMimeType', 80) &&
+        (!( 'encrypted' in data ) || data.encrypted == null || data.encrypted is bool) &&
+        (!( 'hasPassphrase' in data ) || data.hasPassphrase == null || data.hasPassphrase is bool) &&
         data.destructAfterRead is bool &&
         data.ttlHours is int && data.ttlHours >= 1 && data.ttlHours <= 168 &&
         data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
@@ -272,12 +303,14 @@ service cloud.firestore {
 
     function isValidPlaylistTrack(data, coupleId) {
       return data.keys().hasAll(['coupleId', 'userId', 'title', 'artist', 'addedByRole']) &&
-        data.keys().hasOnly(['coupleId', 'userId', 'title', 'artist', 'addedByRole', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'title', 'artist', 'addedByRole', 'youtubeId', 'youtubeUrl', 'createdAt', 'updatedAt']) &&
         data.coupleId == coupleId &&
         data.userId is string && data.userId.size() <= 128 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
         data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 120 &&
         data.addedByRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        isOptionalString(data, 'youtubeId', 32) &&
+        isOptionalString(data, 'youtubeUrl', 240) &&
         (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
         (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
     }
@@ -300,16 +333,66 @@ service cloud.firestore {
         (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
     }
 
+    function isValidSharedPhoto(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'dataUrl', 'contentType', 'fileName']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'dataUrl', 'contentType', 'fileName', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 360000 &&
+        data.contentType in ['image/webp', 'image/jpeg', 'image/png'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120 &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
+    function isValidMatchVote(data, coupleId) {
+      return data.keys().hasAll(['coupleId', 'userId', 'voterRole', 'targetType', 'targetId', 'targetTitle', 'vote']) &&
+        data.keys().hasOnly(['coupleId', 'userId', 'voterRole', 'targetType', 'targetId', 'targetTitle', 'vote', 'createdAt', 'updatedAt']) &&
+        data.coupleId == coupleId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.voterRole in ['PARTNER_ONE', 'PARTNER_TWO'] &&
+        data.targetType in ['WISH', 'FANTASY', 'POSE'] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 140 &&
+        data.vote in ['YES', 'MAYBE', 'PASS'] &&
+        (!( 'createdAt' in data ) || isValidTs(data.createdAt)) &&
+        (!( 'updatedAt' in data ) || isValidTs(data.updatedAt));
+    }
+
     // Users
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId) &&
-        incoming().keys().hasOnly(['userId', 'activeCoupleId', 'roleInCouple', 'displayName', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['userId', 'activeCoupleId', 'roleInCouple', 'displayName', 'ownCoupleId', 'createdAt', 'updatedAt']);
       allow update: if isValidId(userId) && isOwner(userId) && isValidUser(incoming(), userId) &&
         incoming().userId == existing().userId &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'roleInCouple', 'displayName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'roleInCouple', 'displayName', 'ownCoupleId', 'updatedAt']);
       allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /privateFantasies/{fantasyId} {
+        allow get: if isValidId(userId) && isValidId(fantasyId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(fantasyId) && isOwner(userId) &&
+          isValidPrivateFantasy(incoming(), userId);
+        allow update: if isValidId(userId) && isValidId(fantasyId) && isOwner(userId) &&
+          isValidPrivateFantasy(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'scenario', 'mood', 'photoFileNames', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(fantasyId) && isOwner(userId);
+      }
+
+      match /privateWishlist/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId) &&
+          isValidPrivateWishlistItem(incoming(), userId);
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId) &&
+          isValidPrivateWishlistItem(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'completed', 'completedCount', 'photoFileNames', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
     }
 
     // Couple Invites
@@ -401,7 +484,7 @@ service cloud.firestore {
         allow update: if isValidId(coupleId) && isValidId(logId) && isCoupleMember(coupleId) &&
           isValidActivityLog(incoming(), coupleId) &&
           incoming().coupleId == existing().coupleId &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'linkedItemId', 'category', 'rating', 'initiatedBy', 'occurredAtMillis', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'linkedItemId', 'category', 'rating', 'initiatedBy', 'occurredAtMillis', 'accessories', 'updatedAt']);
         allow delete: if isValidId(coupleId) && isValidId(logId) && isCoupleMember(coupleId);
       }
 
@@ -498,7 +581,7 @@ service cloud.firestore {
         allow update: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId) &&
           isValidPlaylistTrack(incoming(), coupleId) &&
           incoming().coupleId == existing().coupleId &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artist', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artist', 'youtubeId', 'youtubeUrl', 'updatedAt']);
         allow delete: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId);
       }
 
@@ -513,6 +596,65 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'replyMessage', 'respondedAtMillis', 'acknowledgedBySender', 'updatedAt']);
         allow delete: if isValidId(coupleId) && isValidId(signalId) && isCoupleMember(coupleId);
       }
+
+      match /sharedPhotos/{photoId} {
+        allow get: if isValidId(coupleId) && isValidId(photoId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(photoId) && isCoupleMember(coupleId) &&
+          isValidSharedPhoto(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(coupleId) && isValidId(photoId) && isCoupleMember(coupleId);
+      }
+
+      match /matchVotes/{voteId} {
+        allow get: if isValidId(coupleId) && isValidId(voteId) && isCoupleMember(coupleId);
+        allow list: if isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) && isValidId(voteId) && isCoupleMember(coupleId) &&
+          isValidMatchVote(incoming(), coupleId) && incoming().userId == request.auth.uid;
+        allow update: if isValidId(coupleId) && isValidId(voteId) && isCoupleMember(coupleId) &&
+          isValidMatchVote(incoming(), coupleId) &&
+          existing().userId == request.auth.uid &&
+          incoming().userId == existing().userId &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().voterRole == existing().voterRole &&
+          incoming().targetType == existing().targetType &&
+          incoming().targetId == existing().targetId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['vote', 'targetTitle', 'updatedAt']);
+        allow delete: if isValidId(coupleId) && isValidId(voteId) && isCoupleMember(coupleId) &&
+          existing().userId == request.auth.uid;
+      }
+    }
+
+    // Strictly user-scoped collection-group list rules to recover orphaned couple subcollections
+    match /{path=**}/wishlistItems/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/fantasies/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/favoriteFantasies/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/activityLogs/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/agreements/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/poseStatuses/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/coupons/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/nextTimePosts/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/dailyQuestions/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+    match /{path=**}/playlistTracks/{docId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
     }
   }
 }

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, EyeOff, Lock, Pencil, Plus, Share2, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, EyeOff, Lock, Pencil, Plus, Search, Share2, Trash2, X } from 'lucide-react';
 import type { CompressedPhotoResult } from '../lib/imageCompression';
 import {
   extractPresetKey,
@@ -50,6 +50,20 @@ export const PrivateFantasiesPanel: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [justSharedIds, setJustSharedIds] = useState<Record<string, boolean>>({});
+  const [search, setSearch] = useState('');
+  const [moodFilter, setMoodFilter] = useState<'ALL' | FantasyMood>('ALL');
+
+  const filteredPrivate = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return privateFantasies.filter((pf) => {
+      if (moodFilter !== 'ALL' && pf.mood !== moodFilter) return false;
+      if (q) {
+        const hay = `${pf.title} ${pf.scenario || ''} ${MOOD_LABELS[pf.mood] || pf.mood}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [privateFantasies, search, moodFilter]);
 
   const openCreateModal = () => {
     setEditingItem(null);
@@ -150,7 +164,7 @@ export const PrivateFantasiesPanel: React.FC<Props> = ({
           className="min-h-[42px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>Añadir</span>
+          <span>Agregar</span>
         </button>
       </div>
 
@@ -162,8 +176,62 @@ export const PrivateFantasiesPanel: React.FC<Props> = ({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {privateFantasies.map((pf) => {
+        <div className="space-y-3.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--as-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar en mis privadas..."
+              className="w-full min-h-[42px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-10 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[var(--as-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {(['ALL', 'SUAVE', 'APASIONADA', 'ATREVIDA', 'ROL', 'LUGAR'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMoodFilter(m)}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                  moodFilter === m
+                    ? 'border-[var(--as-gold)] bg-[var(--as-elevated)] text-[var(--as-gold)]'
+                    : 'border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-muted)]'
+                }`}
+              >
+                {m === 'ALL' ? 'Todas' : MOOD_LABELS[m]}
+              </button>
+            ))}
+          </div>
+
+          {filteredPrivate.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-6 text-center space-y-2.5">
+              <p className="text-sm font-medium text-[var(--as-text)]">No hay privadas con ese filtro</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setMoodFilter('ALL');
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-medium text-[var(--as-gold)]"
+              >
+                Limpiar filtros
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {filteredPrivate.map((pf) => {
             const alreadyShared =
               Boolean(justSharedIds[pf.id]) ||
               Boolean(sharedTitles?.has(pf.title.trim().toLowerCase()));
@@ -258,6 +326,8 @@ export const PrivateFantasiesPanel: React.FC<Props> = ({
               </article>
             );
           })}
+            </div>
+          )}
         </div>
       )}
 

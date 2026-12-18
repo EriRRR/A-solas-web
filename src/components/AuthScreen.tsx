@@ -21,9 +21,9 @@ export const AuthScreen: React.FC = () => {
       } else if (code === 'auth/unauthorized-domain') {
         setError('Este dominio aún no está autorizado en Firebase Authentication (Dominios autorizados).');
       } else if (code === 'auth/popup-blocked') {
-        setError('Tu navegador bloqueó la ventana de Google. Habilita ventanas emergentes e inténtalo otra vez.');
+        setError('Tu navegador bloqueó la ventana de Google. Habilita ventanas emergentes e intenta otra vez.');
       } else {
-        setError('No pudimos iniciar sesión con Google. Revisa tu conexión e inténtalo de nuevo.');
+        setError('No pudimos iniciar sesión con Google. Revisa tu conexión e intenta de nuevo.');
       }
       setLoading(false);
     }
@@ -103,7 +103,7 @@ export const AuthScreen: React.FC = () => {
               <div className="mt-3 rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] p-4 text-left text-xs text-[var(--as-muted)] space-y-1.5">
                 <p className="font-semibold text-[var(--as-text)]">Instalar en pantalla de inicio:</p>
                 <p>1. Toca el botón Compartir en la barra inferior de Safari.</p>
-                <p>2. Desliza y elige &ldquo;Añadir a pantalla de inicio&rdquo;.</p>
+                <p>2. Desliza y elige &ldquo;Agregar a pantalla de inicio&rdquo;.</p>
                 <p>3. Abre A Solas desde tu pantalla de inicio a pantalla completa.</p>
               </div>
             )}

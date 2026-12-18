@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  ArchiveRestore,
   Check,
   Copy,
   EyeOff,
   HardDrive,
+  HeartHandshake,
   Info,
+  KeyRound,
   Link2,
   Lock,
   LogOut,
@@ -34,19 +37,34 @@ import type {
 import {
   addAgreement,
   deleteSubcollectionDoc,
+  deleteUserAccountData,
+  joinCoupleWithCode,
   regenerateInviteCode,
   updateAgreement,
   updateCoupleNames,
   type PairingResult,
 } from '../../services/coupleService';
-import { discoverAndRecoverBestSpace } from '../../services/recoveryService';
-import { signOutUser } from '../../lib/firebase';
+import {
+  backupCoupleFantasiesToPrivate,
+  discoverAndRecoverBestSpace,
+} from '../../services/recoveryService';
+import {
+  deleteCurrentFirebaseUser,
+  ensureRecentSignInForDeletion,
+  signOutUser,
+} from '../../lib/firebase';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
+import {
+  loadPairingSharePrefs,
+  savePairingSharePrefs,
+  type PairingSharePrefs,
+} from '../../lib/pairingSharePrefs';
 
 interface Props {
   couple: CoupleSpace;
   uid: string;
   myRole: ActiveRole;
+  ownCoupleId?: string;
   agreements: Agreement[];
   theme: ThemeAppearance;
   onChangeTheme: (t: ThemeAppearance) => void;
@@ -57,12 +75,16 @@ interface Props {
   onTriggerPanic: () => void;
   onUnlinkCouple: () => Promise<void>;
   onRecoveredSpace: (result: PairingResult, itemCount: number) => void;
+  onJoinedCouple: (result: PairingResult) => void;
+  onOpenImportSolo?: () => void;
+  onAccountDeleted: () => void;
 }
 
 export const ConfigTab: React.FC<Props> = ({
   couple,
   uid,
   myRole,
+  ownCoupleId,
   agreements,
   theme,
   onChangeTheme,
@@ -73,6 +95,9 @@ export const ConfigTab: React.FC<Props> = ({
   onTriggerPanic,
   onUnlinkCouple,
   onRecoveredSpace,
+  onJoinedCouple,
+  onOpenImportSolo,
+  onAccountDeleted,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
@@ -108,12 +133,38 @@ export const ConfigTab: React.FC<Props> = ({
   const [recoveringPrev, setRecoveringPrev] = useState(false);
   const [recoverPrevMsg, setRecoverPrevMsg] = useState<string | null>(null);
 
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinNameInput, setJoinNameInput] = useState(couple.partnerOneName || '');
+  const [joiningCouple, setJoiningCouple] = useState(false);
+  const [joinCoupleError, setJoinCoupleError] = useState<string | null>(null);
+
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+
+  const [sharePrefs, setSharePrefs] = useState<PairingSharePrefs>(() => loadPairingSharePrefs(uid));
+  const [sharePrefsSaved, setSharePrefsSaved] = useState(false);
+
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  useEffect(() => {
+    setSharePrefs(loadPairingSharePrefs(uid));
+  }, [uid]);
+
+  const updateSharePrefs = (next: PairingSharePrefs) => {
+    setSharePrefs(next);
+    savePairingSharePrefs(uid, next);
+    setSharePrefsSaved(true);
+    setTimeout(() => setSharePrefsSaved(false), 1800);
+  };
 
   useEffect(() => {
     setP1Name(couple.partnerOneName || '');
     setP2Name(couple.partnerTwoName || '');
-  }, [couple.partnerOneName, couple.partnerTwoName]);
+    if (!joinNameInput && couple.partnerOneName) {
+      setJoinNameInput(couple.partnerOneName);
+    }
+  }, [couple.partnerOneName, couple.partnerTwoName, joinNameInput]);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && navigator.storage?.persisted) {
@@ -189,7 +240,7 @@ export const ConfigTab: React.FC<Props> = ({
       setStorageFeedback(
         granted
           ? 'Almacenamiento local protegido frente a limpieza automática del navegador.'
-          : 'El navegador mantiene gestión estándar. En Safari/iOS, añade la app a pantalla de inicio para proteger tus datos.'
+          : 'El navegador mantiene gestión estándar. En Safari/iOS, agrega la app a pantalla de inicio para proteger tus datos.'
       );
     } catch {
       setStorageFeedback('No se pudo modificar la persistencia en este navegador.');
@@ -264,6 +315,61 @@ export const ConfigTab: React.FC<Props> = ({
       setRecoverPrevMsg('No pudimos completar la búsqueda en este momento.');
     } finally {
       setRecoveringPrev(false);
+    }
+  };
+
+  const formatJoinError = (err: unknown): string => {
+    if (!(err instanceof Error)) {
+      return 'No pudimos vincular ese código ahora. Inténtalo de nuevo.';
+    }
+    try {
+      const parsed = JSON.parse(err.message) as { error?: string };
+      if (parsed?.error) {
+        return 'No pudimos completar la vinculación con ese código. Verifica que sea correcto y esté vigente.';
+      }
+    } catch {
+      // Plain error message
+    }
+    return err.message || 'No pudimos vincular ese código ahora. Inténtalo de nuevo.';
+  };
+
+  const handleJoinFromSolo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (joiningCouple || !joinCodeInput.trim()) return;
+    setJoinCoupleError(null);
+    setJoiningCouple(true);
+    try {
+      const myDisplay = joinNameInput.trim() || couple.partnerOneName || 'Pareja 2';
+      const result = await joinCoupleWithCode(uid, myDisplay, joinCodeInput, {
+        currentSoloCouple: couple,
+        ownCoupleId: ownCoupleId || (couple.ownerUid === uid ? couple.id : undefined),
+      });
+      await backupCoupleFantasiesToPrivate(uid, couple.id).catch(() => 0);
+      setJoinCodeInput('');
+      onJoinedCouple(result);
+    } catch (err) {
+      setJoinCoupleError(formatJoinError(err));
+    } finally {
+      setJoiningCouple(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deletingAccount) return;
+    setDeleteAccountError(null);
+    setDeletingAccount(true);
+    try {
+      await ensureRecentSignInForDeletion();
+      await deleteUserAccountData(uid, couple, ownCoupleId);
+      await deleteCurrentFirebaseUser();
+      onAccountDeleted();
+    } catch (err) {
+      setDeleteAccountError(
+        err instanceof Error
+          ? err.message
+          : 'No pudimos eliminar la cuenta en este momento. Inténtalo de nuevo.'
+      );
+      setDeletingAccount(false);
     }
   };
 
@@ -391,6 +497,187 @@ export const ConfigTab: React.FC<Props> = ({
           </div>
         </div>
 
+        {couple.memberUids.length < 2 ? (
+          <form
+            onSubmit={handleJoinFromSolo}
+            className="rounded-xl border border-[var(--as-gold)]/40 bg-[var(--as-elevated)] p-4 space-y-3"
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--as-gold)]">
+                <HeartHandshake className="w-4 h-4 shrink-0" />
+                <span>¿Tu pareja ya tiene cuenta? Vincular con su código</span>
+              </div>
+              <p className="text-xs text-[var(--as-muted)] leading-relaxed">
+                Si ambos ya crearon su cuenta en solitario, solo uno comparte su código de arriba y el otro lo ingresa aquí abajo para unirse al mismo espacio. Tus fantasías privadas y tu espacio guardado anterior se conservan intactos.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] text-[var(--as-muted)]">Código de tu pareja</label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[var(--as-gold)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    maxLength={32}
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                    placeholder="EJ. A7K9P2"
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-9 pr-3 font-mono-num tracking-widest uppercase text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-[var(--as-muted)]">Tu nombre al vincularte</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={joinNameInput}
+                  onChange={(e) => setJoinNameInput(e.target.value)}
+                  placeholder="Tu nombre"
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] px-3.5 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+                />
+              </div>
+            </div>
+
+            {joinCoupleError && (
+              <p className="text-xs text-[var(--as-crimson-bright)] bg-[var(--as-crimson-deep)]/20 border border-[var(--as-crimson)]/40 rounded-lg px-3 py-2">
+                {joinCoupleError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={joiningCouple || !joinCodeInput.trim()}
+              className="w-full sm:w-auto min-h-[44px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-4 py-2 text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+            >
+              <HeartHandshake className="w-4 h-4" />
+              <span>{joiningCouple ? 'Vinculando cuentas...' : 'Vincularme con este código'}</span>
+            </button>
+          </form>
+        ) : (
+          <p className="text-xs text-[var(--as-muted)] leading-relaxed rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] px-3.5 py-2.5">
+            Ya están vinculados en pareja (2 / 2). Si alguno quiere entrar con un código distinto, primero presionen &ldquo;Desvincular pareja&rdquo; para liberar su espacio actual.
+          </p>
+        )}
+
+        {/* Pairing Share Preferences */}
+        <div className="pt-4 border-t border-[var(--as-border)]/70 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--as-text)]">
+                <ShieldCheck className="w-4 h-4 text-[var(--as-gold)] shrink-0" />
+                <span>¿Qué compartir al vincularse?</span>
+              </div>
+              <p className="text-[11px] text-[var(--as-muted)] leading-relaxed">
+                Elige qué traer de tu espacio anterior cuando te vincules en pareja.
+              </p>
+            </div>
+            {sharePrefsSaved && (
+              <span className="text-[11px] font-medium text-[var(--as-gold)] flex items-center gap-1">
+                <Check className="w-3.5 h-3.5" />
+                <span>Guardado</span>
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--as-elevated)] border border-[var(--as-border)]">
+            <button
+              type="button"
+              onClick={() =>
+                updateSharePrefs({
+                  mode: 'ALL',
+                  wish: true,
+                  fantasy: true,
+                  fav: true,
+                  ag: true,
+                })
+              }
+              className={`min-h-[36px] flex-1 px-3 rounded-lg text-xs font-medium transition-colors ${
+                sharePrefs.mode === 'ALL'
+                  ? 'bg-[var(--as-crimson)] text-white'
+                  : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
+              }`}
+            >
+              Compartir todo
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                updateSharePrefs({
+                  ...sharePrefs,
+                  mode: 'CUSTOM',
+                })
+              }
+              className={`min-h-[36px] flex-1 px-3 rounded-lg text-xs font-medium transition-colors ${
+                sharePrefs.mode === 'CUSTOM'
+                  ? 'bg-[var(--as-crimson)] text-white'
+                  : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
+              }`}
+            >
+              Solo lo que elija
+            </button>
+          </div>
+
+          {sharePrefs.mode === 'CUSTOM' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(
+                [
+                  { key: 'wish', label: 'Lista de deseos', desc: 'Ideas de tu lista anterior' },
+                  { key: 'fantasy', label: 'Fantasías', desc: 'Fantasías de tu espacio previo' },
+                  { key: 'fav', label: 'Favoritas', desc: 'Experiencias guardadas' },
+                  { key: 'ag', label: 'Acuerdos y límites', desc: 'Reglas confirmadas' },
+                ] as const
+              ).map((opt) => {
+                const checked = sharePrefs[opt.key];
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() =>
+                      updateSharePrefs({
+                        ...sharePrefs,
+                        mode: 'CUSTOM',
+                        [opt.key]: !checked,
+                      })
+                    }
+                    className={`rounded-xl border p-3 text-left flex items-center gap-3 transition-colors ${
+                      checked
+                        ? 'border-[var(--as-gold)]/70 bg-[var(--as-elevated)]'
+                        : 'border-[var(--as-border)] bg-[var(--as-bg)]/40 opacity-80'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                        checked
+                          ? 'border-[var(--as-crimson)] bg-[var(--as-crimson)] text-white'
+                          : 'border-[var(--as-border)] bg-[var(--as-bg)]'
+                      }`}
+                    >
+                      {checked && <Check className="w-3.5 h-3.5" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[var(--as-text)]">{opt.label}</p>
+                      <p className="text-[11px] text-[var(--as-muted)] truncate">{opt.desc}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <p className="text-[11px] text-[var(--as-subtle)] leading-relaxed flex items-start gap-1.5">
+            <Lock className="w-3.5 h-3.5 text-[var(--as-gold)] shrink-0 mt-0.5" />
+            <span>
+              Tu <strong className="text-[var(--as-text)]">Lista privada</strong> y <strong className="text-[var(--as-text)]">Mis fantasías privadas</strong> nunca se comparten automáticamente al vincularse.
+            </span>
+          </p>
+        </div>
+
         <div className="pt-4 border-t border-[var(--as-border)]/70 space-y-2.5">
           {!confirmUnlink ? (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -400,6 +687,16 @@ export const ConfigTab: React.FC<Props> = ({
                   : 'Puedes desvincular tu cuenta de este espacio; tus fantasías privadas se conservan siempre.'}
               </p>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {ownCoupleId && ownCoupleId !== couple.id && onOpenImportSolo && (
+                  <button
+                    type="button"
+                    onClick={onOpenImportSolo}
+                    className="min-h-[40px] rounded-xl border border-[var(--as-gold)]/50 bg-[var(--as-elevated)] hover:border-[var(--as-gold)] px-3.5 py-2 text-xs font-medium text-[var(--as-gold)] flex items-center justify-center gap-1.5"
+                  >
+                    <ArchiveRestore className="w-3.5 h-3.5" />
+                    <span>Importar de mi espacio anterior</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={recoveringPrev}
@@ -508,7 +805,7 @@ export const ConfigTab: React.FC<Props> = ({
             className="min-h-[40px] rounded-xl bg-[var(--as-elevated)] border border-[var(--as-border)] px-3 py-1.5 text-xs font-semibold text-[var(--as-text)] flex items-center gap-1"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Añadir</span>
+            <span>Agregar</span>
           </button>
         </div>
 
@@ -724,7 +1021,7 @@ export const ConfigTab: React.FC<Props> = ({
                 Toca el botón <strong className="text-[var(--as-text)] inline-flex items-center gap-1"><Share className="w-3.5 h-3.5 inline text-[var(--as-gold)]" /> Compartir</strong> en la barra inferior.
               </li>
               <li>
-                Selecciona <strong className="text-[var(--as-text)]">Añadir a pantalla de inicio</strong> y confirma con &ldquo;Añadir&rdquo;.
+                Selecciona <strong className="text-[var(--as-text)]">Agregar a pantalla de inicio</strong> y confirma con &ldquo;Agregar&rdquo;.
               </li>
             </ol>
             {isInstallable && (
@@ -749,7 +1046,7 @@ export const ConfigTab: React.FC<Props> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <HardDrive className="w-5 h-5 text-[var(--as-gold)] shrink-0" />
-            <h3 className="font-display text-xl font-semibold">Almacenamiento local y Safari móvil</h3>
+            <h3 className="font-display text-xl font-semibold">Almacenamiento local y Safari en celular</h3>
           </div>
           <div className="flex items-center gap-2 text-[11px] text-[var(--as-muted)]">
             {storageUsageText && (
@@ -771,7 +1068,7 @@ export const ConfigTab: React.FC<Props> = ({
         </div>
 
         <p className="text-xs text-[var(--as-muted)] leading-relaxed">
-          Tus listas, fantasías y acuerdos se sincronizan en Firebase, mientras que tu PIN local, tema, caché sin conexión y fotos privadas adjuntas se guardan en este navegador. En Safari móvil (iOS/iPadOS), las políticas anti-rastreo (ITP) pueden limpiar almacenamiento local tras varios días sin uso si la app no está instalada en pantalla de inicio.
+          Tus listas, fantasías y acuerdos se sincronizan en Firebase, mientras que tu PIN local, tema, caché sin conexión y fotos privadas adjuntas se guardan en este navegador. En Safari en celular (iOS/iPadOS), las políticas anti-rastreo (ITP) pueden limpiar almacenamiento local tras varios días sin uso si la app no está instalada en pantalla de inicio.
         </p>
 
         <div className="flex flex-wrap gap-2">
@@ -829,7 +1126,7 @@ export const ConfigTab: React.FC<Props> = ({
         <div className="pt-4 border-t border-[var(--as-border)]/70 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--as-text)]">
             <Info className="w-4 h-4 text-[var(--as-gold)] shrink-0" />
-            <span>Guía para evitar bloqueos de cookies y sesión en iOS / móvil</span>
+            <span>Guía para evitar bloqueos de cookies y sesión en iOS / celular</span>
           </div>
           <ol className="text-xs text-[var(--as-muted)] space-y-2 leading-relaxed">
             <li>
@@ -839,7 +1136,7 @@ export const ConfigTab: React.FC<Props> = ({
               2. <strong className="text-[var(--as-text)]">Revisa los ajustes de Safari si entras desde el navegador:</strong> en <em>Ajustes &gt; Safari</em> mantén desactivado &ldquo;Bloquear todas las cookies&rdquo;, permite ventanas emergentes al iniciar sesión o desactiva temporalmente &ldquo;Evitar el seguimiento entre sitios&rdquo; si el acceso con Google se interrumpe.
             </li>
             <li>
-              3. <strong className="text-[var(--as-text)]">No uses pestañas privadas:</strong> en navegación privada Safari y Chrome móvil borran la sesión local, el PIN y la caché en cuanto cierras la ventana.
+              3. <strong className="text-[var(--as-text)]">No uses pestañas privadas:</strong> en navegación privada Safari y Chrome en celular borran la sesión local, el PIN y la caché en cuanto cierras la ventana.
             </li>
             <li>
               4. <strong className="text-[var(--as-text)]">Respalda tu almacenamiento de fotos privadas:</strong> las imágenes adjuntas a deseos y fantasías se comprimen en este dispositivo; proteger el almacenamiento local ayuda a evitar que el sistema las libere automáticamente.
@@ -848,14 +1145,74 @@ export const ConfigTab: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* Sign out */}
-      <button
-        onClick={() => signOutUser()}
-        className="w-full min-h-[46px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] hover:bg-[var(--as-elevated)] text-xs font-semibold text-[var(--as-crimson-bright)] flex items-center justify-center gap-2"
-      >
-        <LogOut className="w-4 h-4" />
-        <span>Cerrar sesión</span>
-      </button>
+      {/* Sign out & Delete Account */}
+      <div className="space-y-3">
+        <button
+          type="button"
+          onClick={() => signOutUser()}
+          className="w-full min-h-[46px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] hover:bg-[var(--as-elevated)] text-xs font-semibold text-[var(--as-text)] flex items-center justify-center gap-2"
+        >
+          <LogOut className="w-4 h-4 text-[var(--as-muted)]" />
+          <span>Cerrar sesión</span>
+        </button>
+
+        <section className="rounded-2xl border border-[var(--as-crimson)]/35 bg-[var(--as-card)] p-4 space-y-3">
+          {!confirmDeleteAccount ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-xs font-semibold text-[var(--as-crimson-bright)]">Eliminar cuenta</h3>
+                <p className="text-xs text-[var(--as-muted)] leading-relaxed">
+                  Borra permanentemente tu usuario, tus fantasías privadas y tus espacios propios en A Solas.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDeleteAccount(true);
+                  setDeleteAccountError(null);
+                }}
+                className="min-h-[44px] shrink-0 rounded-xl border border-[var(--as-crimson)]/50 bg-[var(--as-elevated)] hover:border-[var(--as-crimson-bright)] px-4 py-2 text-xs font-semibold text-[var(--as-crimson-bright)] flex items-center justify-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Eliminar cuenta</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-xs text-[var(--as-text)] leading-relaxed">
+                Esta acción es permanente y no se puede deshacer. Se eliminará tu cuenta de A Solas, tus fantasías privadas y cualquier espacio que hayas creado como titular. Si estás vinculado al espacio de tu pareja, su espacio no se borrará.
+              </p>
+              {deleteAccountError && (
+                <p className="text-xs text-[var(--as-crimson-bright)] bg-[var(--as-crimson-deep)]/20 border border-[var(--as-crimson)]/40 rounded-lg px-3 py-2">
+                  {deleteAccountError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={handleConfirmDeleteAccount}
+                  className="min-h-[44px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-4 py-2 text-xs font-semibold text-white flex items-center gap-2 disabled:opacity-60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deletingAccount ? 'Eliminando cuenta...' : 'Sí, eliminar mi cuenta'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => {
+                    setConfirmDeleteAccount(false);
+                    setDeleteAccountError(null);
+                  }}
+                  className="min-h-[44px] rounded-xl border border-[var(--as-border)] px-4 py-2 text-xs text-[var(--as-muted)] hover:text-[var(--as-text)]"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Modal Add / Edit Agreement */}
       {showAddAgreement && (

@@ -7,6 +7,7 @@ import {
   Flame,
   Gift,
   Heart,
+  Lock,
   Music2,
   Pencil,
   Plus,
@@ -19,21 +20,26 @@ import type {
   ActiveRole,
   ConsentState,
   InitiatorRole,
+  PrivateWishlistItem,
   WishlistCategory,
   WishlistItem,
 } from '../../types/asolas';
 import {
   addWishlistItem,
   deleteSubcollectionDoc,
+  persistPhotosForSubmission,
   updateWishlistItem,
 } from '../../services/coupleService';
 import type { CompressedPhotoResult } from '../../lib/imageCompression';
 import {
   extractPresetKey,
   mergePhotoAndPreset,
+  pickNextPresetKey,
+  resolveReferenceVisual,
   stripPresetTokens,
 } from '../../lib/referenceMedia';
 import { LazyPhotoStrip, PhotoAttachmentInput } from '../PhotoAttachments';
+import { PrivateWishlistPanel } from '../PrivateWishlistPanel';
 import { ReferenceBanner, ReferenceVisualPicker } from '../ReferenceVisual';
 
 interface Props {
@@ -43,14 +49,17 @@ interface Props {
   myName: string;
   partnerName: string;
   items: WishlistItem[];
+  privateItems?: PrivateWishlistItem[];
   unreadSignalsCount: number;
   unreadFlashCount: number;
   dailyAnsweredByMe: boolean;
+  matchCount?: number;
   onOpenSignals: () => void;
   onOpenDailyCard: () => void;
   onOpenFlash: () => void;
   onOpenPlaylist: () => void;
   onOpenRoulette: () => void;
+  onOpenMatch?: () => void;
   onGoToCoupons: () => void;
   onGoToPoses: () => void;
 }
@@ -78,22 +87,28 @@ export const ListaTab: React.FC<Props> = ({
   myName,
   partnerName,
   items,
+  privateItems = [],
   unreadSignalsCount,
   unreadFlashCount,
   dailyAnsweredByMe,
+  matchCount = 0,
   onOpenSignals,
   onOpenDailyCard,
   onOpenFlash,
   onOpenPlaylist,
   onOpenRoulette,
+  onOpenMatch,
   onGoToCoupons,
   onGoToPoses,
 }) => {
+  const [listScope, setListScope] = useState<'shared' | 'private'>('shared');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'ALL' | WishlistCategory>('ALL');
-  const [consentFilter, setConsentFilter] = useState<'ALL' | 'MATCH' | 'OPEN'>('ALL');
+  const [consentFilter, setConsentFilter] = useState<'ALL' | 'MATCH' | 'OPEN' | 'DONE'>('ALL');
+  const [sortBy, setSortBy] = useState<'DEFAULT' | 'AZ' | 'MOST_DONE'>('DEFAULT');
   const [showAdd, setShowAdd] = useState(false);
   const [editingItem, setEditingItem] = useState<WishlistItem | null>(null);
+  const [reloadingImageIds, setReloadingImageIds] = useState<Record<string, boolean>>({});
 
   const [newTitle, setNewTitle] = useState('');
   const [newNotes, setNewNotes] = useState('');
@@ -103,6 +118,33 @@ export const ListaTab: React.FC<Props> = ({
   const [existingPhotoNames, setExistingPhotoNames] = useState<string[]>([]);
   const [newPhotos, setNewPhotos] = useState<CompressedPhotoResult[]>([]);
   const [saving, setSaving] = useState(false);
+
+  const sharedTitleSet = useMemo(
+    () => new Set(items.map((i) => i.title.trim().toLowerCase())),
+    [items]
+  );
+
+  const handleReloadItemImage = async (item: WishlistItem) => {
+    if (reloadingImageIds[item.id]) return;
+    setReloadingImageIds((prev) => ({ ...prev, [item.id]: true }));
+    try {
+      const resolved = resolveReferenceVisual({
+        title: item.title,
+        details: item.notes,
+        category: item.category,
+        photoFileNames: item.photoFileNames,
+      });
+      const nextKey = pickNextPresetKey(resolved.presetKey);
+      const mergedPhotos = mergePhotoAndPreset(
+        stripPresetTokens(item.photoFileNames),
+        nextKey,
+        5
+      );
+      await updateWishlistItem(coupleId, item.id, { photoFileNames: mergedPhotos });
+    } finally {
+      setReloadingImageIds((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
 
   const getConsentsForViewer = (item: WishlistItem) => {
     const iAmCreator = item.userId === uid;
@@ -115,9 +157,14 @@ export const ListaTab: React.FC<Props> = ({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
+    const list = items.filter((item) => {
       if (category !== 'ALL' && item.category !== category) return false;
-      if (q && !item.title.toLowerCase().includes(q) && !(item.notes || '').toLowerCase().includes(q)) {
+      if (
+        q &&
+        !item.title.toLowerCase().includes(q) &&
+        !(item.notes || '').toLowerCase().includes(q) &&
+        !item.category.toLowerCase().includes(q)
+      ) {
         return false;
       }
       const { mine, theirs } = getConsentsForViewer(item);
@@ -127,9 +174,26 @@ export const ListaTab: React.FC<Props> = ({
       if (consentFilter === 'OPEN') {
         return !item.completed && mine !== 'DECLINE' && theirs !== 'DECLINE';
       }
+      if (consentFilter === 'DONE') {
+        return item.completed;
+      }
       return true;
     });
-  }, [items, search, category, consentFilter, uid]);
+    if (sortBy === 'AZ') {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title, 'es'));
+    }
+    if (sortBy === 'MOST_DONE') {
+      return [...list].sort((a, b) => (b.completedCount || 0) - (a.completedCount || 0));
+    }
+    return list;
+  }, [items, search, category, consentFilter, sortBy, uid]);
+
+  const hasActiveFilters = Boolean(search.trim()) || category !== 'ALL' || consentFilter !== 'ALL';
+  const clearFilters = () => {
+    setSearch('');
+    setCategory('ALL');
+    setConsentFilter('ALL');
+  };
 
   const openCreateModal = () => {
     setEditingItem(null);
@@ -159,8 +223,9 @@ export const ListaTab: React.FC<Props> = ({
     if (!newTitle.trim()) return;
     setSaving(true);
     try {
+      const savedPhotoTokens = await persistPhotosForSubmission(newPhotos, coupleId, uid);
       const mergedPhotos = mergePhotoAndPreset(
-        [...existingPhotoNames, ...newPhotos.map((p) => p.fileName)],
+        [...existingPhotoNames, ...savedPhotoTokens],
         selectedPresetKey,
         5
       );
@@ -232,8 +297,8 @@ export const ListaTab: React.FC<Props> = ({
     },
     {
       id: 'flash',
-      label: 'Modo Destello',
-      sub: unreadFlashCount > 0 ? `${unreadFlashCount} nuevo` : 'Efímero',
+      label: 'Susurros',
+      sub: unreadFlashCount > 0 ? `${unreadFlashCount} cifrado` : 'Voz efímera',
       icon: Flame,
       accent: unreadFlashCount > 0,
       onClick: onOpenFlash,
@@ -249,7 +314,7 @@ export const ListaTab: React.FC<Props> = ({
     {
       id: 'coupons',
       label: 'Cupones',
-      sub: 'Vales de pareja',
+      sub: 'Cupones de pareja',
       icon: Gift,
       accent: false,
       onClick: onGoToCoupons,
@@ -264,12 +329,24 @@ export const ListaTab: React.FC<Props> = ({
     },
     {
       id: 'roulette',
-      label: 'Ruleta sorpresa',
-      sub: 'Elige al azar',
+      label: 'Juegos y ruleta',
+      sub: 'Ruleta, dados y retos',
       icon: Dices,
       accent: false,
       onClick: onOpenRoulette,
     },
+    ...(onOpenMatch
+      ? [
+          {
+            id: 'match',
+            label: 'Match privado',
+            sub: matchCount > 0 ? `${matchCount} coincidencia${matchCount === 1 ? '' : 's'}` : 'Votar en secreto',
+            icon: Heart,
+            accent: matchCount > 0,
+            onClick: onOpenMatch,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -278,16 +355,18 @@ export const ListaTab: React.FC<Props> = ({
       <section aria-label="Accesos rápidos">
         <div className="flex items-center justify-between mb-2.5">
           <h2 className="font-display text-2xl font-semibold text-[var(--as-text)]">Para hoy</h2>
-          <button
-            onClick={openCreateModal}
-            className="min-h-[40px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Nuevo deseo</span>
-          </button>
+          {listScope === 'shared' && (
+            <button
+              onClick={openCreateModal}
+              className="min-h-[40px] rounded-xl bg-[var(--as-crimson)] hover:bg-[var(--as-crimson-deep)] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nuevo deseo</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 md:grid md:grid-cols-4 lg:grid-cols-7">
+        <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 md:grid md:grid-cols-4 lg:grid-cols-8">
           {quickActions.map((act) => {
             const Icon = act.icon;
             return (
@@ -313,39 +392,100 @@ export const ListaTab: React.FC<Props> = ({
         </div>
       </section>
 
+      {/* Shared vs Personal Private List Switcher */}
+      <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)]">
+        <button
+          type="button"
+          onClick={() => setListScope('shared')}
+          className={`min-h-[38px] flex-1 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+            listScope === 'shared'
+              ? 'bg-[var(--as-crimson)] text-white'
+              : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
+          }`}
+        >
+          <span>Lista compartida</span>
+          <span className="font-mono-num text-[11px] opacity-80">({items.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setListScope('private')}
+          className={`min-h-[38px] flex-1 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+            listScope === 'private'
+              ? 'bg-[var(--as-crimson)] text-white'
+              : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
+          }`}
+        >
+          <Lock className="w-3.5 h-3.5" />
+          <span>Mi lista privada</span>
+          <span className="font-mono-num text-[11px] opacity-80">({privateItems.length})</span>
+        </button>
+      </div>
+
+      {listScope === 'private' ? (
+        <PrivateWishlistPanel
+          uid={uid}
+          items={privateItems}
+          coupleId={coupleId}
+          myRole={myRole}
+          sharedTitles={sharedTitleSet}
+        />
+      ) : (
+      <>
       {/* Search & Filters */}
       <section className="space-y-3">
         <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[var(--as-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[var(--as-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar en la lista..."
-              className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-3.5 py-2 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
+              placeholder="Buscar por título, nota o categoría..."
+              className="w-full min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] pl-10 pr-10 py-2 text-sm text-[var(--as-text)] placeholder:text-[var(--as-subtle)] focus:outline-none focus:border-[var(--as-gold)]"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[var(--as-muted)] hover:text-[var(--as-text)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)] overflow-x-auto no-scrollbar shrink-0">
-            {[
-              { id: 'ALL', label: 'Todos' },
-              { id: 'MATCH', label: 'Coincidimos' },
-              { id: 'OPEN', label: 'Pendientes' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setConsentFilter(tab.id as typeof consentFilter)}
-                className={`min-h-[36px] flex-1 sm:flex-initial px-3 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                  consentFilter === tab.id
-                    ? 'bg-[var(--as-crimson)] text-white'
-                    : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <select
+            aria-label="Ordenar deseos"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            className="min-h-[44px] rounded-xl border border-[var(--as-border)] bg-[var(--as-card)] px-3 text-xs font-medium text-[var(--as-text)] focus:outline-none focus:border-[var(--as-gold)] shrink-0"
+          >
+            <option value="DEFAULT">Recientes</option>
+            <option value="AZ">A – Z</option>
+            <option value="MOST_DONE">Más vividos</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--as-card)] border border-[var(--as-border)] overflow-x-auto no-scrollbar">
+          {[
+            { id: 'ALL', label: 'Todos' },
+            { id: 'MATCH', label: 'Coincidimos' },
+            { id: 'OPEN', label: 'Pendientes' },
+            { id: 'DONE', label: 'Realizados' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setConsentFilter(tab.id as typeof consentFilter)}
+              className={`min-h-[36px] flex-1 px-3 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                consentFilter === tab.id
+                  ? 'bg-[var(--as-crimson)] text-white'
+                  : 'text-[var(--as-muted)] hover:text-[var(--as-text)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -363,15 +503,39 @@ export const ListaTab: React.FC<Props> = ({
             </button>
           ))}
         </div>
+
+        {hasActiveFilters && (
+          <div className="flex items-center justify-between text-[11px] text-[var(--as-muted)]">
+            <span className="font-mono-num">
+              {filtered.length} {filtered.length === 1 ? 'resultado' : 'resultados'}
+            </span>
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-[var(--as-gold)] hover:underline font-medium"
+            >
+              Limpiar filtros
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Wishlist Items */}
       {filtered.length === 0 ? (
-        <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-2">
+        <div className="rounded-2xl border border-[var(--as-border)] bg-[var(--as-card)] p-8 text-center space-y-3">
           <p className="font-display text-xl text-[var(--as-text)]">Sin deseos en esta vista</p>
           <p className="text-xs text-[var(--as-muted)]">
-            Añade una idea nueva o cambia los filtros para ver la lista compartida.
+            Agrega una idea nueva o cambia los filtros para ver la lista compartida.
           </p>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="min-h-[40px] px-4 rounded-xl border border-[var(--as-border)] bg-[var(--as-elevated)] text-xs font-medium text-[var(--as-gold)]"
+            >
+              Limpiar filtros
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -389,6 +553,9 @@ export const ListaTab: React.FC<Props> = ({
                     details={item.notes}
                     category={item.category}
                     photoFileNames={item.photoFileNames}
+                    coupleId={coupleId}
+                    onReload={() => handleReloadItemImage(item)}
+                    reloading={Boolean(reloadingImageIds[item.id])}
                   />
 
                   <div className="flex items-start justify-between gap-3">
@@ -446,7 +613,10 @@ export const ListaTab: React.FC<Props> = ({
 
                   {item.notes && <p className="text-xs text-[var(--as-muted)] leading-relaxed">{item.notes}</p>}
                   {stripPresetTokens(item.photoFileNames).length > 1 && (
-                    <LazyPhotoStrip fileNames={stripPresetTokens(item.photoFileNames).slice(1)} />
+                    <LazyPhotoStrip
+                      fileNames={stripPresetTokens(item.photoFileNames).slice(1)}
+                      coupleId={coupleId}
+                    />
                   )}
                 </div>
 
@@ -507,6 +677,8 @@ export const ListaTab: React.FC<Props> = ({
           })}
         </div>
       )}
+      </>
+      )}
 
       {/* Add / Edit Wish Modal */}
       {showAdd && (
@@ -525,7 +697,7 @@ export const ListaTab: React.FC<Props> = ({
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-semibold">
-                {editingItem ? 'Editar deseo' : 'Añadir a la lista'}
+                {editingItem ? 'Editar deseo' : 'Agregar a la lista'}
               </h3>
               <button
                 type="button"
@@ -599,6 +771,7 @@ export const ListaTab: React.FC<Props> = ({
               title={newTitle}
               details={newNotes}
               category={newCategory}
+              coupleId={coupleId}
               selectedPresetKey={selectedPresetKey}
               onSelectPresetKey={setSelectedPresetKey}
               existingPhotoNames={existingPhotoNames}
@@ -614,7 +787,9 @@ export const ListaTab: React.FC<Props> = ({
                       key={name}
                       className="flex items-center gap-1.5 rounded-lg border border-[var(--as-border)] bg-[var(--as-elevated)] px-2.5 py-1.5 text-[11px] text-[var(--as-text)]"
                     >
-                      <span className="max-w-[140px] truncate">{name}</span>
+                      <span className="max-w-[140px] truncate">
+                        {name.startsWith('shared_photo:') ? 'Foto compartida' : name}
+                      </span>
                       <button
                         type="button"
                         onClick={() => setExistingPhotoNames((prev) => prev.filter((n) => n !== name))}
@@ -633,6 +808,7 @@ export const ListaTab: React.FC<Props> = ({
               photos={newPhotos}
               onChange={setNewPhotos}
               maxPhotos={Math.max(0, 4 - existingPhotoNames.length)}
+              allowShared
             />
 
             <button

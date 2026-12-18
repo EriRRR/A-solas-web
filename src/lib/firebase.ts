@@ -1,8 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  deleteUser,
   getAuth,
   getRedirectResult,
+  reauthenticateWithPopup,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -139,3 +141,80 @@ export async function resolveRedirectSignIn(): Promise<User | null> {
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
+
+export async function ensureRecentSignInForDeletion(): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Debes tener una sesión activa para eliminar tu cuenta.');
+  }
+  const lastSignInMs = currentUser.metadata?.lastSignInTime
+    ? Date.parse(currentUser.metadata.lastSignInTime)
+    : 0;
+  const needsFreshLogin = !lastSignInMs || Date.now() - lastSignInMs > 4 * 60 * 1000;
+  if (!needsFreshLogin) return;
+
+  try {
+    await reauthenticateWithPopup(currentUser, googleProvider);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Se canceló la verificación con Google. Tu cuenta no fue eliminada.');
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      throw new Error(
+        'Por seguridad de Google, cierra sesión, vuelve a iniciar sesión y luego presiona Eliminar cuenta.'
+      );
+    }
+    throw new Error('No pudimos verificar tu identidad con Google. Cierra sesión, vuelve a entrar e intenta de nuevo.');
+  }
+}
+
+export async function reauthenticateWithGoogleForPinReset(): Promise<User> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    const signedIn = await signInWithGoogle();
+    if (!signedIn) {
+      throw new Error('Completa el inicio de sesión con Google y vuelve a intentar.');
+    }
+    return signedIn;
+  }
+  try {
+    const result = await reauthenticateWithPopup(currentUser, googleProvider);
+    return result.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Se canceló la verificación con Google.');
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      throw new Error('Tu navegador bloqueó la ventana de Google. Habilita ventanas emergentes e intenta de nuevo.');
+    }
+    if (code === 'auth/user-mismatch') {
+      throw new Error('Debes elegir la misma cuenta de Google con la que iniciaste sesión.');
+    }
+    throw new Error('No pudimos verificar tu cuenta de Google. Intenta de nuevo.');
+  }
+}
+
+export async function deleteCurrentFirebaseUser(): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return;
+  try {
+    await deleteUser(currentUser);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/requires-recent-login') {
+      await reauthenticateWithPopup(currentUser, googleProvider);
+      await deleteUser(currentUser);
+      return;
+    }
+    throw err;
+  }
+}
+

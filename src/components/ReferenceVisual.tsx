@@ -1,19 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, Wand2 } from 'lucide-react';
-import { loadCompressedPhotoLocally, type CompressedPhotoResult } from '../lib/imageCompression';
+import { RefreshCw, Sparkles, Wand2 } from 'lucide-react';
+import type { CompressedPhotoResult } from '../lib/imageCompression';
 import {
   REFERENCE_PRESETS,
   REF_PRESET_PREFIX,
+  isSharedPhotoToken,
+  pickNextPresetKey,
   resolveReferenceVisual,
   stripPresetTokens,
 } from '../lib/referenceMedia';
+import { resolvePhotoSource } from '../services/coupleService';
 
 interface BannerProps {
   title: string;
   details?: string;
   category?: string;
   photoFileNames?: string[];
+  coupleId?: string;
   className?: string;
+  onReload?: () => void;
+  reloading?: boolean;
 }
 
 export const ReferenceBanner: React.FC<BannerProps> = ({
@@ -21,10 +27,14 @@ export const ReferenceBanner: React.FC<BannerProps> = ({
   details,
   category,
   photoFileNames,
+  coupleId,
   className = '',
+  onReload,
+  reloading = false,
 }) => {
   const realFiles = stripPresetTokens(photoFileNames);
   const firstFile = realFiles[0];
+  const firstIsShared = isSharedPhotoToken(firstFile);
   const [localSrc, setLocalSrc] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -35,13 +45,13 @@ export const ReferenceBanner: React.FC<BannerProps> = ({
       setLocalSrc(null);
       return;
     }
-    loadCompressedPhotoLocally(firstFile).then((src) => {
+    resolvePhotoSource(firstFile, coupleId).then((src) => {
       if (active) setLocalSrc(src);
     });
     return () => {
       active = false;
     };
-  }, [firstFile]);
+  }, [firstFile, coupleId]);
 
   const resolved = resolveReferenceVisual({
     title,
@@ -52,7 +62,9 @@ export const ReferenceBanner: React.FC<BannerProps> = ({
 
   const activeSrc = localSrc || (!imgFailed ? resolved.imageSrc : null);
   const captionLabel = localSrc
-    ? 'Foto adjunta'
+    ? firstIsShared
+      ? 'Foto compartida'
+      : 'Foto local'
     : resolved.matchedBy === 'preset'
       ? resolved.label
       : `Ref · ${resolved.label}`;
@@ -81,6 +93,22 @@ export const ReferenceBanner: React.FC<BannerProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent"
       />
+      {onReload && !localSrc && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onReload();
+          }}
+          disabled={reloading}
+          aria-label="Recargar imagen de referencia"
+          title="Recargar para generar otra imagen"
+          className="absolute top-2 right-2 min-h-[32px] px-2.5 rounded-lg border border-white/20 bg-black/55 hover:bg-black/75 backdrop-blur-sm text-[11px] font-medium text-white flex items-center gap-1.5 transition-colors disabled:opacity-60"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 text-[var(--as-gold)] ${reloading ? 'animate-spin' : ''}`} />
+          <span>Recargar</span>
+        </button>
+      )}
       <div className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-2 text-[11px] text-white/90">
         <span className="truncate font-medium">{captionLabel}</span>
       </div>
@@ -92,6 +120,7 @@ interface PickerProps {
   title: string;
   details?: string;
   category?: string;
+  coupleId?: string;
   selectedPresetKey: string | null;
   onSelectPresetKey: (nextKey: string | null) => void;
   existingPhotoNames?: string[];
@@ -102,6 +131,7 @@ export const ReferenceVisualPicker: React.FC<PickerProps> = ({
   title,
   details,
   category,
+  coupleId,
   selectedPresetKey,
   onSelectPresetKey,
   existingPhotoNames = [],
@@ -117,13 +147,13 @@ export const ReferenceVisualPicker: React.FC<PickerProps> = ({
       setExistingPreviewSrc(null);
       return;
     }
-    loadCompressedPhotoLocally(firstExisting).then((src) => {
+    resolvePhotoSource(firstExisting, coupleId).then((src) => {
       if (active) setExistingPreviewSrc(src);
     });
     return () => {
       active = false;
     };
-  }, [firstExisting, newPhotos.length]);
+  }, [firstExisting, coupleId, newPhotos.length]);
 
   const uploadedPreviewSrc = newPhotos[0]?.dataUrl || existingPreviewSrc;
 
@@ -146,17 +176,28 @@ export const ReferenceVisualPicker: React.FC<PickerProps> = ({
           </span>
         </div>
         {!uploadedPreviewSrc && (
-          <button
-            type="button"
-            onClick={() => onSelectPresetKey(null)}
-            className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
-              selectedPresetKey === null
-                ? 'border-[var(--as-gold)] bg-[var(--as-elevated)] text-[var(--as-gold)]'
-                : 'border-[var(--as-border)] text-[var(--as-muted)] hover:text-[var(--as-text)]'
-            }`}
-          >
-            Auto según texto
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectPresetKey(pickNextPresetKey(resolved.presetKey))}
+              aria-label="Recargar imagen de referencia"
+              className="min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium border border-[var(--as-border)] bg-[var(--as-card)] text-[var(--as-gold)] hover:border-[var(--as-gold)] flex items-center gap-1 transition-colors whitespace-nowrap"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Recargar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectPresetKey(null)}
+              className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                selectedPresetKey === null
+                  ? 'border-[var(--as-gold)] bg-[var(--as-elevated)] text-[var(--as-gold)]'
+                  : 'border-[var(--as-border)] text-[var(--as-muted)] hover:text-[var(--as-text)]'
+              }`}
+            >
+              Auto
+            </button>
+          </div>
         )}
       </div>
 

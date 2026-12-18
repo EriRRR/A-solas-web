@@ -124,6 +124,19 @@ export interface PrivateFantasy {
   updatedAt?: unknown;
 }
 
+export interface PrivateWishlistItem {
+  id: string;
+  userId: string;
+  title: string;
+  notes?: string;
+  category: WishlistCategory;
+  completed: boolean;
+  completedCount: number;
+  photoFileNames?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type FavoriteCategory =
   | 'ALL'
   | 'BDSM'
@@ -229,6 +242,9 @@ export interface FlashMessage {
   textBody?: string;
   audioBase64?: string;
   audioDurationSec?: number;
+  audioMimeType?: string;
+  encrypted?: boolean;
+  hasPassphrase?: boolean;
   destructAfterRead: boolean;
   ttlHours: number;
   expiresAtMillis: number;
@@ -244,6 +260,8 @@ export interface PlaylistTrack {
   title: string;
   artist: string;
   addedByRole: ActiveRole;
+  youtubeId?: string;
+  youtubeUrl?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -264,6 +282,22 @@ export interface IntimateSignal {
   replyMessage?: string;
   respondedAtMillis?: number;
   acknowledgedBySender: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type MatchTargetType = 'WISH' | 'FANTASY' | 'POSE';
+export type MatchVoteChoice = 'YES' | 'MAYBE' | 'PASS';
+
+export interface MatchVote {
+  id: string;
+  coupleId: string;
+  userId: string;
+  voterRole: ActiveRole;
+  targetType: MatchTargetType;
+  targetId: string;
+  targetTitle: string;
+  vote: MatchVoteChoice;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
